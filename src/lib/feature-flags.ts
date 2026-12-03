@@ -271,6 +271,8 @@ export async function getFeatureFlag(key: FeatureFlagKey): Promise<ResolvedFlag>
 
 /** Convenience boolean check for a single flag. */
 export async function isFeatureEnabled(key: FeatureFlagKey): Promise<boolean> {
+  // Fail closed for unknown keys (e.g. a stale caller after a flag is removed).
+  if (!(key in FEATURE_FLAGS)) return false;
   return (await getFeatureFlag(key)).enabled;
 }
 
@@ -324,4 +326,22 @@ export async function setFeatureFlag(
     update: { enabled, updatedById: updatedById ?? null },
   });
   clearFeatureFlagCache();
+}
+
+/**
+ * Resolve a flag for a specific user/org subject under an optional percentage
+ * rollout. When no rollout is configured the result matches
+ * {@link isFeatureEnabled}. When one is, the decision is sticky per subject
+ * (see {@link rolloutBucket}) so Wave UI does not flicker mid-registration.
+ */
+export async function isFeatureEnabledForSubject(
+  key: FeatureFlagKey,
+  scope: "user" | "org",
+  subjectId: string
+): Promise<boolean> {
+  const base = await isFeatureEnabled(key);
+  if (!base) return false;
+  const percent = getRolloutPercent(key);
+  if (percent === undefined) return true;
+  return isInRollout(key, scope, subjectId, percent);
 }

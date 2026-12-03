@@ -161,6 +161,7 @@ describe("getAllFeatureFlags", () => {
         "invite_generation",
         "maintenance_mode",
         "otel_traces",
+        "readiness_ui",
       ].sort(),
     );
     expect(all.find((f) => f.key === "otel_traces")?.source).toBe("env");

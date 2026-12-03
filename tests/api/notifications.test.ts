@@ -34,7 +34,7 @@ describe("/api/notifications API route", () => {
   describe("GET /api/notifications", () => {
     it("returns 401 when unauthenticated", async () => {
       vi.mocked(getServerSession).mockResolvedValue(null);
-      const res = await GET();
+      const res = await GET(new NextRequest("http://localhost/api/notifications"));
       expect(res.status).toBe(401);
     });
 
@@ -57,7 +57,7 @@ describe("/api/notifications API route", () => {
         unreadCount: 1,
       });
 
-      const res = await GET();
+      const res = await GET(new NextRequest("http://localhost/api/notifications"));
       expect(res.status).toBe(200);
 
       const body = await res.json();

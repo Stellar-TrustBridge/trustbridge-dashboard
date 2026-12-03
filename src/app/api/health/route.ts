@@ -22,8 +22,8 @@ export const dynamic = "force-dynamic";
  * ages, and is never cached. Shallow requests keep the public, cacheable
  * contract.
  */
-export async function GET(request: Request) {
-  const deep = new URL(request.url).searchParams.get("deep") === "1";
+export async function GET(request?: Request) {
+  const deep = request ? new URL(request.url).searchParams.get("deep") === "1" : false;
 
   let body;
   try {

@@ -10,13 +10,13 @@ import type { AppRole } from "@/types";
  * Role hierarchy: admin > operator > viewer.
  * A user with a higher role implicitly has lower-role permissions.
  */
-const ROLE_HIERARCHY: Record<AppRole, number> = {
+export const ROLE_HIERARCHY: Record<AppRole, number> = {
   admin: 3,
   operator: 2,
   viewer: 1,
 };
 
-function hasMinimumRole(userRole: AppRole | undefined, minimum: AppRole): boolean {
+export function hasMinimumRole(userRole: AppRole | undefined, minimum: AppRole): boolean {
   if (!userRole) return false;
   return (ROLE_HIERARCHY[userRole] ?? 0) >= ROLE_HIERARCHY[minimum];
 }

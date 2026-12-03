@@ -40,6 +40,7 @@ vi.mock("@/lib/audit", () => ({
 vi.mock("@/lib/csv-export", () => ({
   buildContributorsCsv: vi.fn(),
   getContributorsCsvFilename: vi.fn(),
+  CSV_STREAMING_ROW_THRESHOLD: 5_000,
 }));
 
 vi.mock("@/lib/csv", () => ({
@@ -56,6 +57,12 @@ import { recordAuditLog } from "@/lib/audit";
 import { buildContributorsCsv, getContributorsCsvFilename } from "@/lib/csv-export";
 import { buildJson, buildJsonFilename } from "@/lib/csv";
 import type { ContributorRow } from "@/types";
+import { resetRateLimit } from "@/lib/rate-limit";
+
+// Each test starts with a fresh limiter so earlier requests cannot cause 429s.
+beforeEach(() => {
+  resetRateLimit();
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Fixtures

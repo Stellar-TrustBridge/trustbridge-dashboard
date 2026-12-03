@@ -19,7 +19,9 @@ import { resetRateLimit } from "@/lib/rate-limit";
 // Module mocks
 // ---------------------------------------------------------------------------
 
-vi.mock("@/lib/freeze-window", () => ({
+vi.mock("@/lib/freeze-window", async (importOriginal) => ({
+  // Keep the real pure helpers (buildFreezeWindowPayload, timezone formatting).
+  ...(await importOriginal<typeof import("@/lib/freeze-window")>()),
   isFreezeWindowActive: vi.fn(() => ({
     active: false,
     reason: undefined,
