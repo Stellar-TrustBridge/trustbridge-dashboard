@@ -14,6 +14,7 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/lib/email", () => ({
   sendEmailNotification: vi.fn(),
   buildNotReadyEmailBody: vi.fn(),
+  resolveNudgeLocale: vi.fn(() => "en"),
 }));
 
 vi.mock("@/lib/readiness", () => ({

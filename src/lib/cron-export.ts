@@ -144,7 +144,7 @@ export async function runRetentionDryRun(
     },
     include: {
       user: {
-        select: { githubUsername: true },
+        select: { githubUsername: true, email: true },
       },
     },
     orderBy: { updatedAt: "asc" },
@@ -174,8 +174,8 @@ export async function runRetentionDryRun(
     return {
       registrationId: registration.id,
       githubUsername: registration.user?.githubUsername ?? null,
-      email: redactEmail(registration.email),
-      walletAddress: redactWalletAddress(registration.walletAddress),
+      email: redactEmail(registration.user?.email),
+      walletAddress: redactWalletAddress(registration.stellarAddress),
       reasonCode,
       deletedAt: registration.deletedAt
         ? registration.deletedAt.toISOString()
@@ -476,9 +476,10 @@ export async function runCronExport(
     });
 
     await sendCronExportAlert({
-      reason: message,
+      status: "error",
       startedAt,
       durationMs,
+      error: message,
     });
 
     lastResult = {

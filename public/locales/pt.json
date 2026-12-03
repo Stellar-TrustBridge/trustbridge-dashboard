@@ -84,6 +84,20 @@
       "greeting": "Olá, @{githubUsername}. Um mantenedor do TrustBridge suspendeu sua conta de contribuidor.",
       "reasonLabel": "Motivo",
       "nextSteps": "Se você acredita que a ação foi um erro, entre em contato com os mantenedores do TrustBridge para conversar."
+    },
+    "nudge": {
+      "subject": "Registro não está pronto: {githubUsername}",
+      "heading": "Registro não está pronto: {githubUsername}",
+      "intro": "O registro de <strong>{githubUsername}</strong> ainda não está pronto para o pagamento da Wave:",
+      "reasonLabel": "Motivo",
+      "reasons": {
+        "unfunded": "Conta sem fundos em XLM",
+        "no_trustline": "Trustline de USDC não estabelecida",
+        "low_reserve": "Saldo de XLM disponível insuficiente"
+      },
+      "nextSteps": "Entre em contato com o contribuidor para resolver isso antes do próximo pagamento da Wave.",
+      "dashboard": "Acesse o {link} para mais detalhes.",
+      "dashboardLink": "painel de maintainers"
     }
   },
   "date": {

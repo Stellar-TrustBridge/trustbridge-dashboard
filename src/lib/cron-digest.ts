@@ -390,7 +390,16 @@ export async function findDisputeSlaBreaches(
   now: number = Date.now(),
   includeFullList: boolean = isFullListEnabled()
 ): Promise<{ count: number; list: SlaBreachEntry[] }> {
-  if (!prisma.dispute?.findMany) {
+  // There is no Dispute model in prisma/schema.prisma yet, so this check is
+  // inert (returns 0) until one is added. Typed narrowly so it compiles.
+  const disputeModel = (
+    prisma as unknown as {
+      dispute?: {
+        findMany(args: unknown): Promise<Array<{ id: string; createdAt: Date }>>;
+      };
+    }
+  ).dispute;
+  if (!disputeModel?.findMany) {
     return { count: 0, list: [] };
   }
 
@@ -398,7 +407,7 @@ export async function findDisputeSlaBreaches(
   const cutoff = new Date(now - slaHours * 60 * 60 * 1000);
   const baseUrl = getAppBaseUrl();
 
-  const disputes = await prisma.dispute.findMany({
+  const disputes = await disputeModel.findMany({
     where: {
       status: { in: ["open", "under_review"] },
       createdAt: { lt: cutoff },

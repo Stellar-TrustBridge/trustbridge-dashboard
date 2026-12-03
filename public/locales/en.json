@@ -84,6 +84,20 @@
       "greeting": "Hello @{githubUsername}, a TrustBridge maintainer has suspended your contributor account.",
       "reasonLabel": "Reason",
       "nextSteps": "If you believe this action was made in error, contact the TrustBridge maintainers to discuss it."
+    },
+    "nudge": {
+      "subject": "Registration not ready: {githubUsername}",
+      "heading": "Registration Not Ready: {githubUsername}",
+      "intro": "The registration for <strong>{githubUsername}</strong> is currently not ready for Wave payout:",
+      "reasonLabel": "Reason",
+      "reasons": {
+        "unfunded": "Account not funded with XLM",
+        "no_trustline": "USDC trustline not established",
+        "low_reserve": "Insufficient spendable XLM balance"
+      },
+      "nextSteps": "Please contact the contributor to resolve this issue before the next Wave payout.",
+      "dashboard": "Visit the {link} for more details.",
+      "dashboardLink": "maintainer dashboard"
     }
   },
   "date": {

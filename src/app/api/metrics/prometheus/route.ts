@@ -8,13 +8,7 @@ import { getRateLimitMetrics } from "@/lib/rate-limit";
 import { getContributors } from "@/lib/registrations";
 import { buildStalenessSummary } from "@/lib/stale-export";
 import { summarizeContributors } from "@/lib/stats";
-import {
-  validateMetricName,
-  validateLabelName,
-  validateLabelValue,
-  enforceLabelCardinality,
-  type MetricValidationReasonCode,
-} from "@/lib/stats-validation";
+import { validateLabelCardinality, validateMetricSchema } from "@/lib/stats-validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,26 +32,20 @@ function sanitizeLabel(value: string): string {
  * Returns a stable reason code on the first violation, or null when valid.
  * Guards against cardinality bombs and malformed Prometheus exposition.
  */
-function validateMetric(metric: PrometheusMetric): MetricValidationReasonCode | null {
-  const nameCheck = validateMetricName(metric.name);
-  if (!nameCheck.ok) return nameCheck.reason;
+function validateMetric(metric: PrometheusMetric): string | null {
+  const nameIssues = validateMetricSchema(metric.name).issues;
+  if (nameIssues.length > 0) return nameIssues[0].code;
 
+  const labelSets: Array<Record<string, string>> = [];
   for (const sample of metric.samples) {
     if (!sample.labels) continue;
-    const labelNames = Object.keys(sample.labels);
-    for (const labelName of labelNames) {
-      const nameResult = validateLabelName(labelName);
-      if (!nameResult.ok) return nameResult.reason;
-    }
-    const cardinality = enforceLabelCardinality(labelNames);
-    if (!cardinality.ok) return cardinality.reason;
-    for (const labelValue of Object.values(sample.labels)) {
-      const valueResult = validateLabelValue(labelValue);
-      if (!valueResult.ok) return valueResult.reason;
-    }
+    const schema = validateMetricSchema(metric.name, sample.labels);
+    if (!schema.isValid) return schema.issues[0].code;
+    labelSets.push(sample.labels);
   }
 
-  return null;
+  const cardinality = validateLabelCardinality(labelSets);
+  return cardinality.length > 0 ? cardinality[0].code : null;
 }
 
 function formatPrometheus(metrics: PrometheusMetric[]): string {

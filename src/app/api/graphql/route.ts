@@ -465,7 +465,10 @@ function jsonError(
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const ip = extractClientIp(request);
-  const rate = checkRateLimit(`graphql:${ip}`, MAX_REQUESTS_PER_MINUTE);
+  const rate = checkRateLimit(`graphql:${ip}`, {
+    windowMs: 60_000,
+    maxRequests: MAX_REQUESTS_PER_MINUTE,
+  });
   if (!rate.allowed) {
     return NextResponse.json(
       {
@@ -476,14 +479,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           },
         ],
       },
-      { status: 429, headers: buildRateLimitHeaders(rate) }
+      { status: 429, headers: buildRateLimitHeaders(rate, MAX_REQUESTS_PER_MINUTE) }
     );
   }
 
-  const auth = await requireMaintainerSession(request);
-  if (!auth.ok) {
-    return auth.response;
-  }
+  // Field-level authorization: public fields (stats) are open; maintainer-only
+  // fields (contributors) resolve to a FORBIDDEN error without a session.
+  const maintainerSession = await requireMaintainerSession();
 
   let body: unknown;
   try {
@@ -599,7 +601,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     schema,
     source: query,
     variableValues: variables,
-    contextValue: { isMaintainer: true },
+    contextValue: { isMaintainer: maintainerSession !== null },
   });
 
   return NextResponse.json(result, { status: 200 });

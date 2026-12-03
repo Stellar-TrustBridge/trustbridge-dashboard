@@ -72,58 +72,6 @@ export interface DisputeSlaBreachDigestDetails {
   locale?: string;
 }
 
-/**
- * Nudge campaign template identifiers. Each campaign maps to a localized
- * subject/body pair in the locale message bundles under `email.nudge`.
- */
-export type NudgeCampaign =
-  | "not_ready"
-  | "invite_reminder"
-  | "trustline_reminder";
-
-export const NUDGE_CAMPAIGNS: readonly NudgeCampaign[] = [
-  "not_ready",
-  "invite_reminder",
-  "trustline_reminder",
-] as const;
-
-export interface NudgeEmailDetails {
-  campaign: NudgeCampaign;
-  recipientName?: string;
-  /** Optional deep link surfaced in the nudge body. */
-  actionUrl?: string;
-  /** Requested locale; falls back to English when missing/unsupported. */
-  locale?: string;
-}
-
-/**
- * Result of resolving a nudge template. `locale` is the locale actually used
- * (after fallback) and `fallback` is true when the requested locale was
- * missing or unsupported and English was substituted.
- */
-export interface ResolvedNudgeTemplate extends LocalizedEmailTemplate {
-  locale: SupportedLocale;
-  fallback: boolean;
-}
-
-/**
- * Stable reason codes surfaced when a nudge template cannot be resolved.
- * Callers (API routes) map these to HTTP responses without leaking internals.
- */
-export type NudgeTemplateErrorCode =
-  | "invalid_campaign"
-  | "invalid_locale";
-
-export class NudgeTemplateError extends Error {
-  readonly code: NudgeTemplateErrorCode;
-
-  constructor(code: NudgeTemplateErrorCode, message: string) {
-    super(message);
-    this.name = "NudgeTemplateError";
-    this.code = code;
-  }
-}
-
 export function buildInviteEmail(
   details: InviteEmailDetails
 ): LocalizedEmailTemplate {
@@ -174,48 +122,80 @@ export function buildBanEmail(details: BanEmailDetails): LocalizedEmailTemplate 
   };
 }
 
+export const SUPPORTED_NUDGE_LOCALES: readonly SupportedLocale[] = ["en", "es", "pt"];
+
+export type NudgeReason = "unfunded" | "no_trustline" | "low_reserve";
+
+const NUDGE_REASONS: readonly NudgeReason[] = ["unfunded", "no_trustline", "low_reserve"];
+
+/** BCP-47-ish tag: a 2-3 letter language plus optional region/script subtags. */
+const LOCALE_TAG_PATTERN = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/;
+
 /**
- * Resolves a nudge campaign template for the requested locale, falling back
- * to English when the locale is missing or unsupported. Throws a
- * `NudgeTemplateError` with a stable reason code for malformed input so
- * callers can surface actionable errors instead of silent success.
+ * Resolve a requested nudge locale (e.g. `es-MX`, `PT-br`) to a supported
+ * locale, falling back to English for missing or unsupported values.
+ * Throws `Invalid locale` for malformed input so callers fail loudly.
+ */
+export function resolveNudgeLocale(requested: string | null | undefined): SupportedLocale {
+  if (requested === undefined || requested === null) return "en";
+  const trimmed = requested.trim();
+  if (trimmed === "") return "en";
+  if (trimmed.length > 35 || !LOCALE_TAG_PATTERN.test(trimmed)) {
+    throw new Error("Invalid locale");
+  }
+  const base = trimmed.split(/[-_]/)[0].toLowerCase();
+  return (SUPPORTED_NUDGE_LOCALES as readonly string[]).includes(base)
+    ? (base as SupportedLocale)
+    : "en";
+}
+
+export interface NudgeEmailDetails {
+  githubUsername: string;
+  reason: NudgeReason;
+  /** Requested locale; falls back to English when missing/unsupported. */
+  locale?: string;
+}
+
+export interface ResolvedNudgeTemplate {
+  /** Locale actually used (after fallback). */
+  locale: SupportedLocale;
+  /** True when the requested locale was not supported and English was used. */
+  fallback: boolean;
+  subject: string;
+  body: string;
+}
+
+/**
+ * Localized "registration not ready" nudge for maintainers (Issue #778).
+ * Message bundles live under `email.nudge` in `public/locales/*.json`.
  */
 export function buildNudgeEmail(details: NudgeEmailDetails): ResolvedNudgeTemplate {
-  if (!NUDGE_CAMPAIGNS.includes(details.campaign)) {
-    throw new NudgeTemplateError(
-      "invalid_campaign",
-      `Unsupported nudge campaign: ${String(details.campaign)}`
-    );
+  if (!NUDGE_REASONS.includes(details.reason)) {
+    throw new Error(`Unknown nudge reason: ${String(details.reason)}`);
   }
+  const locale = resolveNudgeLocale(details.locale);
+  const requested = details.locale?.trim().split(/[-_]/)[0].toLowerCase();
+  const fallback = Boolean(requested) && requested !== locale;
 
-  const requested = details.locale;
-  if (requested !== undefined && typeof requested !== "string") {
-    throw new NudgeTemplateError(
-      "invalid_locale",
-      "Nudge locale must be a string when provided"
-    );
-  }
-
-  const normalized = typeof requested === "string" ? requested.trim() : "";
-  const locale = resolveLocale(normalized || undefined);
-  const fallback = normalized !== "" && locale !== normalized.toLowerCase();
-
-  const messages = EMAIL_MESSAGES[locale].nudge[details.campaign];
-  const recipientName =
-    details.recipientName?.trim() || messages.greetingFallback;
-  const actionUrl = details.actionUrl?.trim();
+  const messages = EMAIL_MESSAGES[locale].nudge;
+  // interpolateEmailText HTML-escapes the values it substitutes.
+  const vars = { githubUsername: details.githubUsername };
+  const dashboardUrl = escapeHtml(
+    `${process.env.NEXTAUTH_URL || "https://trustbridge.dev"}/dashboard`
+  );
+  const link = `<a href="${dashboardUrl}">${escapeHtml(messages.dashboardLink)}</a>`;
 
   return {
     locale,
     fallback,
-    subject: messages.subject,
+    subject: messages.subject.replace("{githubUsername}", details.githubUsername),
     body: `
-<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#212529;">
-  <h2>${messages.heading}</h2>
-  <p>${interpolateEmailText(messages.greeting, { recipientName })}</p>
-  <p>${messages.body}</p>
-  ${actionUrl ? `<p><a href="${escapeHtml(actionUrl)}">${messages.action}</a></p>` : ""}
-</div>`.trim(),
+<h2>${interpolateEmailText(messages.heading, vars)}</h2>
+<p>${interpolateEmailText(messages.intro, vars)}</p>
+<p><strong>${messages.reasonLabel}:</strong> ${messages.reasons[details.reason]}</p>
+<p>${messages.nextSteps}</p>
+<p>${escapeHtml(messages.dashboard).replace("{link}", link)}</p>
+    `.trim(),
   };
 }
 
@@ -348,9 +328,43 @@ function buildIdempotencyKey(
   return createHash("sha256").update(payload).digest("hex").slice(0, 32);
 }
 
+/**
+ * Send an email via the configured provider.
+ *
+ * `EMAIL_SERVICE` selects the provider (`resend` or `console`). When unset,
+ * Resend is used if `RESEND_API_KEY` is configured, otherwise the console
+ * provider logs the message (local development).
+ */
 export async function sendEmailNotification(
   notification: EmailNotification
 ): Promise<boolean> {
+  const configured = process.env.EMAIL_SERVICE?.trim().toLowerCase();
+  const service = configured || (process.env.RESEND_API_KEY ? "resend" : "console");
+
+  if (service === "resend") {
+    return sendViaResend(notification);
+  }
+  if (service !== "console") {
+    console.warn(`Unknown EMAIL_SERVICE: ${service}, falling back to console`);
+  }
+  return sendViaConsole(notification);
+}
+
+async function sendViaConsole(notification: EmailNotification): Promise<boolean> {
+  console.log(`[EMAIL] To: ${notification.to}`);
+  console.log(`[EMAIL] Subject: ${notification.subject}`);
+  console.log(`[EMAIL] Body:\n${notification.body}`);
+  if (notification.attachments && notification.attachments.length > 0) {
+    console.log(
+      `[EMAIL] Attachments: ${notification.attachments
+        .map((a) => `${a.filename} (${a.content.length} bytes)`)
+        .join(", ")}`
+    );
+  }
+  return true;
+}
+
+async function sendViaResend(notification: EmailNotification): Promise<boolean> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
     console.warn("[email] RESEND_API_KEY not configured; skipping send");
@@ -386,7 +400,7 @@ export async function sendEmailNotification(
           throw new Error(`Resend responded with ${response.status}`);
         }
       },
-      { maxAttempts: getMaxAttempts() }
+      { attempts: getMaxAttempts() }
     );
 
     await recordAuditLog({
@@ -561,21 +575,10 @@ export function buildDigestEmailBody(details: DigestEmailDetails): string {
 
 export function buildNotReadyEmailBody(
   contributorUsername: string,
-  reason: "unfunded" | "no_trustline" | "low_reserve"
+  reason: NudgeReason,
+  locale?: string
 ): string {
-  const reasonText = {
-    unfunded: "Account not funded with XLM",
-    no_trustline: "USDC trustline not established",
-    low_reserve: "Insufficient spendable XLM balance",
-  }[reason];
-
-  return `
-<h2>Registration Not Ready: ${contributorUsername}</h2>
-<p>The registration for <strong>${contributorUsername}</strong> is currently not ready for Wave payout:</p>
-<p><strong>Reason:</strong> ${reasonText}</p>
-<p>Please contact the contributor to resolve this issue before the next Wave payout.</p>
-<p>Visit the <a href="${process.env.NEXTAUTH_URL || "https://trustbridge.dev"}/dashboard">maintainer dashboard</a> for more details.</p>
-  `.trim();
+  return buildNudgeEmail({ githubUsername: contributorUsername, reason, locale }).body;
 }
 
 export interface TreasuryExportEmailDetails {
