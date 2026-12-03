@@ -267,7 +267,14 @@ const envSchema = z.object({
       `REGISTRY_MODE must be one of ${VALID_REGISTRY_MODES.join(", ")} [${ENV_VALIDATION_REASON_CODES.INVALID_REGISTRY_MODE}]`
     )
     .transform((v): RegistryMode => parseRegistryMode(v)),
-  SOROBAN_CONTRACT_ID: z.string().optional(),
+  // Empty means "not configured" (.env.example ships it blank); any other
+  // value must be a 56-char Soroban contract StrKey.
+  SOROBAN_CONTRACT_ID: z
+    .string()
+    .optional()
+    .refine((v) => !v || v.trim() === "" || /^C[A-Z2-7]{55}$/.test(v.trim()), {
+      message: "SOROBAN_CONTRACT_ID must be a 56-character Soroban contract id starting with C",
+    }),
   SOROBAN_RPC_URL: httpUrlField("SOROBAN_RPC_URL").optional(),
   SOROBAN_OUTBOX_WORKER_URL: httpUrlField("SOROBAN_OUTBOX_WORKER_URL").optional(),
   SOROBAN_OUTBOX_INTERVAL_MS: z

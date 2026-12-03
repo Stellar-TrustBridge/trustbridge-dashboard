@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   ENV_VALIDATION_REASON_CODES,
   validateEnv,
@@ -215,56 +215,43 @@ describe("env-validation", () => {
       process.env = {
         ...baseEnv,
         NEXT_PUBLIC_HORIZON_URL: "https://horizon-testnet.stellar.org",
+        SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org",
         SOROBAN_CONTRACT_ID:
-          "CDTESTNETCONTRACTIDXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+          "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
       };
 
       const env = validateEnv();
       expect(env.SOROBAN_CONTRACT_ID).toBe(
-        "CDTESTNETCONTRACTIDXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+        "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
       );
     });
 
-    it("warns when a testnet contract id is paired with a pubnet horizon url", () => {
+    it("fails closed when a testnet contract id is paired with pubnet endpoints", () => {
       process.env = {
         ...baseEnv,
         NEXT_PUBLIC_HORIZON_URL: "https://horizon.stellar.org",
-        SOROBAN_CONTRACT_ID:
-          "CDTESTNETCONTRACTIDXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+        SOROBAN_RPC_URL: "https://mainnet.sorobanrpc.com",
+        SOROBAN_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
       };
 
-      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-      try {
-        const env = validateEnv();
-        expect(env.SOROBAN_CONTRACT_ID).toBe(
-          "CDTESTNETCONTRACTIDXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
-        );
-        expect(warnSpy).toHaveBeenCalled();
-        const warned = warnSpy.mock.calls
-          .map((call) => call.join(" "))
-          .join("\n");
-        expect(warned).toContain("ENV_NETWORK_MISMATCH");
-      } finally {
-        warnSpy.mockRestore();
-      }
+      expect(() => validateEnv()).toThrow("ENV_MIXED_NETWORK");
     });
 
-    it("warns when a pubnet contract id is paired with a testnet horizon url", () => {
+    it("does not warn when the contract id's network cannot be inferred", () => {
+      // Only testnet ids are recognisable (the network is not encoded in a
+      // StrKey), so a mainnet-looking id is "unknown" and never warns.
       process.env = {
         ...baseEnv,
         NEXT_PUBLIC_HORIZON_URL: "https://horizon-testnet.stellar.org",
-        SOROBAN_CONTRACT_ID:
-          "CDPUBTESTNETCONTRACTIDXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+        SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org",
+        SOROBAN_CONTRACT_ID: "CA3D5KRYM6CB7OWQ6TWYRR3Z4T7GNZLKERYNZGGA5SOAOPIFY6YQGAXE",
       };
 
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
         validateEnv();
-        expect(warnSpy).toHaveBeenCalled();
-        const warned = warnSpy.mock.calls
-          .map((call) => call.join(" "))
-          .join("\n");
-        expect(warned).toContain("ENV_NETWORK_MISMATCH");
+        const warned = warnSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+        expect(warned).not.toContain("ENV_NETWORK_MISMATCH");
       } finally {
         warnSpy.mockRestore();
       }
@@ -280,14 +267,26 @@ describe("env-validation", () => {
       expect(() => validateEnv()).toThrow("Environment validation failed");
     });
 
-    it("fails when SOROBAN_CONTRACT_ID is empty", () => {
+    it("treats an empty SOROBAN_CONTRACT_ID as not configured", () => {
+      // .env.example ships SOROBAN_CONTRACT_ID= blank.
       process.env = {
         ...baseEnv,
         NEXT_PUBLIC_HORIZON_URL: "https://horizon.stellar.org",
         SOROBAN_CONTRACT_ID: "",
       };
 
-      expect(() => validateEnv()).toThrow("Environment validation failed");
+      expect(() => validateEnv()).not.toThrow();
+    });
+
+    it("fails on a malformed id even when SOROBAN_RPC_URL is set", () => {
+      process.env = {
+        ...baseEnv,
+        NEXT_PUBLIC_HORIZON_URL: "https://horizon-testnet.stellar.org",
+        SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org",
+        SOROBAN_CONTRACT_ID: "not-a-contract-id",
+      };
+
+      expect(() => validateEnv()).toThrow("SOROBAN_CONTRACT_ID must be a 56-character");
     });
   });
 
