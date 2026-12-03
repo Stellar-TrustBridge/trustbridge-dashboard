@@ -147,7 +147,12 @@ describe("authenticateApiKey", () => {
   it("requireApiKeyScope denies a valid key missing the scope", async () => {
     vi.mocked(prisma.apiKey.findUnique).mockResolvedValue(dbKey());
     const auth = await requireApiKeyScope(keyRequest(), "cron:trigger");
-    expect(auth).toBeNull();
+    // Missing scope yields an explicit 403 marker (not null, which means 401).
+    expect(auth).toEqual({
+      forbidden: true,
+      reason: "insufficient_scope",
+      required: "cron:trigger",
+    });
   });
 
   it("requireApiKeyScope allows a valid key carrying the scope", async () => {

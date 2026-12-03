@@ -202,7 +202,7 @@ describe("CONTRIBUTOR_COLUMNS / defaultVisibleColumns", () => {
 describe("wallet claim conflict copy", () => {
   it("locks the user-facing message and its next steps", () => {
     expect(WALLET_CLAIM_CONFLICT_MESSAGE).toMatchInlineSnapshot(
-      `"That Stellar address is already registered to another contributor. Use a different wallet address, or contact a maintainer if you believe it is yours — the conflict has been logged for maintainer review."`
+      `"That Stellar address is already registered to another contributor. Use a different wallet address, or contact a maintainer if you believe it is yours — this has been logged for maintainer review."`
     );
   });
 

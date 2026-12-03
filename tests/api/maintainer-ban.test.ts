@@ -109,7 +109,7 @@ describe("POST /api/maintainer/ban", () => {
 
     expect(res.status).toBe(400);
     const body = await res.json();
-    expect(body).toEqual({ error: "Invalid action. Must be 'ban' or 'unban'." });
+    expect(body).toEqual({ error: "Invalid action. Must be 'ban', 'unban', or 'bulk-ban'." });
     expect(banContributor).not.toHaveBeenCalled();
     expect(unbanContributor).not.toHaveBeenCalled();
   });

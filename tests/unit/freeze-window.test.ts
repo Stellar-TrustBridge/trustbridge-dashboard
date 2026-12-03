@@ -82,11 +82,12 @@ describe("isFreezeWindowActive", () => {
     expect(isFreezeWindowActive(new Date("2026-06-01T01:00:00.001Z")).active).toBe(false);
   });
 
-  it("treats a zero-duration window as active only at its exact instant", () => {
+  it("treats a zero-duration window (end == start) as invalid", () => {
+    // FREEZE_WINDOW_INVERTED_RANGE (#815): end <= start is a misconfiguration.
     process.env.FREEZE_WINDOW_START = "2026-06-01T00:00:00.000Z";
     process.env.FREEZE_WINDOW_END = "2026-06-01T00:00:00.000Z";
 
-    expect(isFreezeWindowActive(new Date("2026-06-01T00:00:00.000Z")).active).toBe(true);
+    expect(isFreezeWindowActive(new Date("2026-06-01T00:00:00.000Z")).active).toBe(false);
     expect(isFreezeWindowActive(new Date("2026-06-01T00:00:00.001Z")).active).toBe(false);
   });
 

@@ -163,9 +163,7 @@ describe("registration lifecycle", () => {
     );
 
     expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({
-      error: "This Stellar address is already actively registered",
-    });
+    expect(await response.json()).toMatchObject({ code: "ADDRESS_TAKEN" });
     expect(recordAuditLog).not.toHaveBeenCalled();
   });
 

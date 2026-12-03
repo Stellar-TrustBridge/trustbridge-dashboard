@@ -296,6 +296,8 @@ describe("GET /api/address-history — pagination and privacy", () => {
         resultCount: 2,
         hasMore: false,
         cursorProvided: false,
+        // A maintainer viewing another user's history uses the admin policy.
+        redactionMode: "admin",
       },
     });
     expect(JSON.stringify(vi.mocked(recordAuditLog).mock.calls)).not.toContain(

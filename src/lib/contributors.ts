@@ -192,7 +192,7 @@ export const WALLET_CLAIM_CONFLICT_CODE = "ADDRESS_TAKEN" as const;
 export const WALLET_CLAIM_CONFLICT_MESSAGE =
   "That Stellar address is already registered to another contributor. " +
   "Use a different wallet address, or contact a maintainer if you believe it is yours — " +
-  "the conflict has been logged for maintainer review.";
+  "this has been logged for maintainer review.";
 
 /** JSON body for a 409 duplicate wallet claim response. */
 export function walletClaimConflictBody(): {

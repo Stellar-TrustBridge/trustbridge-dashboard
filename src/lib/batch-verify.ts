@@ -387,7 +387,8 @@ export function createBatchProgressEmitter(
   const emit = (next: BatchVerificationProgress) => {
     const stamped: BatchVerificationProgress = {
       ...next,
-      updatedAt: nextProgressTimestamp(next.updatedAt),
+      // Strictly after the previous emitted snapshot so clients can order them.
+      updatedAt: nextProgressTimestamp(snapshot.updatedAt),
     };
     snapshot = stamped;
     pending = pending.then(() => onSnapshot(toBatchProgressEvent(stamped)));
@@ -401,7 +402,9 @@ export function createBatchProgressEmitter(
       emit(recordBatchProgress(snapshot, result));
     },
     finish() {
-      emit(finalizeBatchProgress(snapshot));
+      // record() already emits the completed snapshot when the last result
+      // lands; only finalize when that has not happened (e.g. empty batch).
+      if (!snapshot.done) emit(finalizeBatchProgress(snapshot));
     },
     async flush() {
       await pending;

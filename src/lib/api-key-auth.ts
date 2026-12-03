@@ -218,13 +218,17 @@ export const API_KEY_RATE_LIMIT = {
  * @example
  * ```ts
  * const auth = await requireApiKeyScope(request, "export:read");
+ * if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
  * if ("rateLimited" in auth) {
  *   return NextResponse.json({ error: "Too many requests" }, {
  *     status: 429,
  *     headers: buildRateLimitHeaders(auth.result, API_KEY_MAX_REQUESTS),
  *   });
  * }
- * if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+ * // The forbidden marker is truthy: check it explicitly, never rely on !auth.
+ * if ("forbidden" in auth) {
+ *   return NextResponse.json({ error: "Forbidden", reason: auth.reason }, { status: 403 });
+ * }
  * ```
  */
 /**
