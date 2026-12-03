@@ -17,13 +17,17 @@ vi.mock("@/lib/api-auth", () => ({
   requireOperator: vi.fn(),
 }));
 
-vi.mock("@/lib/ban-service", () => ({
+vi.mock("@/lib/ban-service", async (importOriginal) => ({
+  // Keep the real BanServiceError class so the route's instanceof check works.
+  BanServiceError: (await importOriginal<typeof import("@/lib/ban-service")>()).BanServiceError,
   banContributor: vi.fn(),
   unbanContributor: vi.fn(),
+  dryRunBulkBan: vi.fn(),
 }));
 
 vi.mock("@/lib/audit", () => ({
   recordAuditLog: vi.fn().mockResolvedValue(undefined),
+  recordDisputeTransitionAudit: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@/lib/analytics", () => ({

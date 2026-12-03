@@ -25,7 +25,11 @@ vi.mock("@/lib/cache", async (importOriginal) => {
     }),
   };
 });
-vi.mock("@/lib/action-lookup");
+vi.mock("@/lib/action-lookup", async (importOriginal) => ({
+  // Keep the real cache-key/org-scope helpers (#686); stub only the result builder.
+  ...(await importOriginal<typeof import("@/lib/action-lookup")>()),
+  buildActionLookupResult: vi.fn(),
+}));
 
 import { GET } from "@/app/api/actions/lookup/route";
 import * as horizonLib from "@/lib/horizon";

@@ -16,10 +16,17 @@ function mockResponse({
   body: unknown;
   retryAfter?: string;
 }) {
+  // Mirror the real /api/check contract: payloads carry schema_version and
+  // the client reads the body as text (size-limited) before parsing.
+  const payload =
+    body && typeof body === "object" && !Array.isArray(body) && !("schema_version" in body)
+      ? { schema_version: "1.0", ...(body as Record<string, unknown>) }
+      : body;
   return {
     status,
     ok,
-    json: async () => body,
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
     headers: {
       get: (name: string) =>
         name.toLowerCase() === "retry-after" ? (retryAfter ?? null) : null,
@@ -54,7 +61,7 @@ describe("checkAddressViaApi", () => {
       .mockResolvedValue(mockResponse({ status: 200, body: readyBody })) as unknown as typeof fetch;
 
     const outcome = await checkAddressViaApi("GADDRESS");
-    expect(outcome).toEqual({ kind: "ok", result: readyBody });
+    expect(outcome).toEqual({ kind: "ok", result: { schema_version: "1.0", ...readyBody } });
   });
 
   it("returns a rate_limited outcome for a 429 with Retry-After", async () => {

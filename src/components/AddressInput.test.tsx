@@ -43,10 +43,16 @@ function mockResponse({
   body: unknown;
   retryAfter?: string;
 }) {
+  // Mirror the real /api/check contract (schema_version, text body).
+  const payload =
+    body && typeof body === "object" && !Array.isArray(body) && !("schema_version" in body)
+      ? { schema_version: "1.0", ...(body as Record<string, unknown>) }
+      : body;
   return {
     status,
     ok,
-    json: async () => body,
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
     headers: {
       get: (name: string) =>
         name.toLowerCase() === "retry-after" ? (retryAfter ?? null) : null,
