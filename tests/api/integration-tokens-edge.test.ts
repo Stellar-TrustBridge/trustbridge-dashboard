@@ -251,7 +251,7 @@ describe("GET /api/health — always 200, unauthenticated", () => {
       stale: false, staleCount: 0, totalCount: 0,
       stalePercent: 0, warning: "", allowExport: true,
     });
-    const res = await healthGet();
+    const res = await healthGet(new Request("http://localhost/api/health"));
     expect(res.status).toBe(200);
   });
 
@@ -262,7 +262,7 @@ describe("GET /api/health — always 200, unauthenticated", () => {
       stale: false, staleCount: 0, totalCount: 3,
       stalePercent: 0, warning: "", allowExport: true,
     });
-    const res = await healthGet();
+    const res = await healthGet(new Request("http://localhost/api/health"));
     const json = await res.json();
     expect(json.status).toBe("ok");
     expect(json.checks.database.status).toBe("ok");
@@ -278,7 +278,7 @@ describe("GET /api/health — always 200, unauthenticated", () => {
       warning: "2 of 5 contributors not verified recently.",
       allowExport: false,
     });
-    const res = await healthGet();
+    const res = await healthGet(new Request("http://localhost/api/health"));
     const json = await res.json();
     expect(json.status).toBe("degraded");
     expect(json.checks.csvStaleness.staleCount).toBe(2);
@@ -286,7 +286,7 @@ describe("GET /api/health — always 200, unauthenticated", () => {
 
   it("reports status=error (still 200) when DB is unreachable", async () => {
     vi.mocked(prisma.$queryRaw).mockRejectedValue(new Error("ECONNREFUSED"));
-    const res = await healthGet();
+    const res = await healthGet(new Request("http://localhost/api/health"));
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.status).toBe("error");
@@ -301,7 +301,7 @@ describe("GET /api/health — always 200, unauthenticated", () => {
       stale: false, staleCount: 0, totalCount: 0,
       stalePercent: 0, warning: "", allowExport: true,
     });
-    const res = await healthGet();
+    const res = await healthGet(new Request("http://localhost/api/health"));
     const text = await res.text();
     expect(text).not.toContain("githubUsername");
     expect(text).not.toContain("stellarAddress");
@@ -351,7 +351,7 @@ describe("response shape — API contracts", () => {
       stale: false, staleCount: 0, totalCount: 0,
       stalePercent: 0, warning: "", allowExport: true,
     });
-    const res = await healthGet();
+    const res = await healthGet(new Request("http://localhost/api/health"));
     const json = await res.json();
     expect(json).toHaveProperty("status");
     expect(json).toHaveProperty("timestamp");

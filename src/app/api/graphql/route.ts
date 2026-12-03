@@ -15,6 +15,7 @@ import {
   validate,
   valueFromAST,
   NoSchemaIntrospectionCustomRule,
+  specifiedRules,
   type DefinitionNode,
   type FragmentDefinitionNode,
   type SelectionSetNode,
@@ -42,115 +43,8 @@ const MAX_CONTRIBUTORS = 100;
 const DEFAULT_CONTRIBUTORS = 25;
 const MAX_REQUESTS_PER_MINUTE = 120;
 
-/**
- * Introspection is disabled in production to shrink the attack surface (schema
- * discovery, cost amplification). Non-production keeps it enabled so local
- * tooling (GraphiQL, codegen) keeps working. Operators can force it off in any
- * environment with `GRAPHQL_DISABLE_INTROSPECTION=1`.
- */
-const INTROSPECTION_DISABLED =
-  process.env.NODE_ENV === "production" ||
-  process.env.GRAPHQL_DISABLE_INTROSPECTION === "1";
-
-/**
- * Persisted-query allowlist mode (opt-in).
- *
- * When `GRAPHQL_PERSISTED_QUERIES_ONLY=1`, the endpoint refuses to execute any
- * query text that is not identified by a known persisted-query hash. Clients
- * send the hash via the `X-Persisted-Query-Hash` header (or the
- * `extensions.persistedQueryHash` field of the JSON body) and may omit the
- * `query` field entirely. Unknown hashes, missing hashes, and inline query text
- * are rejected with stable reason codes so operators can alert on them.
- *
- * The allowlist is supplied by operators as a comma-separated list of
- * `sha256:<hex>` entries in `GRAPHQL_PERSISTED_QUERY_ALLOWLIST`. Hashes are
- * compared case-insensitively after normalising the `sha256:` prefix. When the
- * mode is enabled but the allowlist is empty, every request is rejected —
- * fail-closed by design.
- */
-const PERSISTED_QUERIES_ONLY = process.env.GRAPHQL_PERSISTED_QUERIES_ONLY === "1";
-
-const PERSISTED_QUERY_HASH_PATTERN = /^sha256:[0-9a-f]{64}$/i;
-
-const PERSISTED_QUERY_ALLOWLIST: ReadonlySet<string> = new Set(
-  (process.env.GRAPHQL_PERSISTED_QUERY_ALLOWLIST ?? "")
-    .split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter((entry) => entry.length > 0)
-);
-
-const PERSISTED_QUERY_REASON = {
-  MISSING_HASH: "PERSISTED_QUERY_HASH_REQUIRED",
-  MALFORMED_HASH: "PERSISTED_QUERY_HASH_MALFORMED",
-  UNKNOWN_HASH: "PERSISTED_QUERY_HASH_UNKNOWN",
-  INLINE_QUERY: "PERSISTED_QUERY_INLINE_FORBIDDEN",
-} as const;
-
-type PersistedQueryResult =
-  | { ok: true }
-  | { ok: false; reason: string; message: string };
-
-/**
- * Enforce persisted-query allowlist mode for a single request.
- *
- * Returns `{ ok: true }` when the mode is disabled (default) or when the
- * supplied hash is present, well-formed, and present in the allowlist. All
- * failure branches return a stable reason code and a client-safe message that
- * never echoes the raw hash or the allowlist contents.
- */
-function enforcePersistedQueryAllowlist(
-  hashHeader: string | null,
-  bodyHash: unknown,
-  hasInlineQuery: boolean
-): PersistedQueryResult {
-  if (!PERSISTED_QUERIES_ONLY) return { ok: true };
-
-  const rawHash =
-    typeof hashHeader === "string" && hashHeader.length > 0
-      ? hashHeader
-      : typeof bodyHash === "string" && bodyHash.length > 0
-        ? bodyHash
-        : null;
-
-  if (rawHash === null) {
-    return {
-      ok: false,
-      reason: PERSISTED_QUERY_REASON.MISSING_HASH,
-      message:
-        "Persisted-query mode is enabled: supply X-Persisted-Query-Hash (sha256:<hex>).",
-    };
-  }
-
-  const normalised = rawHash.trim().toLowerCase();
-  if (!PERSISTED_QUERY_HASH_PATTERN.test(normalised)) {
-    return {
-      ok: false,
-      reason: PERSISTED_QUERY_REASON.MALFORMED_HASH,
-      message: "Persisted-query hash must match sha256:<64 hex chars>.",
-    };
-  }
-
-  if (!PERSISTED_QUERY_ALLOWLIST.has(normalised)) {
-    return {
-      ok: false,
-      reason: PERSISTED_QUERY_REASON.UNKNOWN_HASH,
-      message: "Persisted-query hash is not in the allowlist.",
-    };
-  }
-
-  if (hasInlineQuery) {
-    return {
-      ok: false,
-      reason: PERSISTED_QUERY_REASON.INLINE_QUERY,
-      message:
-        "Persisted-query mode is enabled: inline query text is not accepted.",
-    };
-  }
-
-  return { ok: true };
-}
-
-type VerificationStatus = "verified" | "unverified" | "banned";
+const VERIFICATION_STATUSES = ["verified", "unverified", "banned"] as const;
+type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
 
 const verificationStatusEnum = new GraphQLEnumType({
   name: "VerificationStatus",
@@ -331,247 +225,375 @@ type ContributorsLimit =
   | { ok: false; error: string };
 
 /**
- * Compute the maximum selection depth of a document, counting nested
- * selection sets. Used to bound query complexity before execution.
+ * Validate the `contributors(verificationStatus:)` argument.
+ *
+ * The enum type already rejects unknown literals during validation, but a
+ * variable can carry an arbitrary JSON value that only fails at execution
+ * time. We coerce variables against the enum here so the cost walk can reject
+ * malformed filters with a stable, actionable message before the resolver
+ * runs — and so an empty string never reaches the database layer.
  */
-function computeQueryDepth(selectionSet: SelectionSetNode | undefined): number {
-  if (!selectionSet) return 0;
-  let max = 0;
-  for (const selection of selectionSet.selections) {
-    if (selection.kind === Kind.FIELD) {
-      const childDepth = computeQueryDepth(selection.selectionSet);
-      max = Math.max(max, 1 + childDepth);
-    } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-      max = Math.max(max, computeQueryDepth(selection.selectionSet));
-    } else if (selection.kind === Kind.FRAGMENT_SPREAD) {
-      // Fragment spreads are resolved against the fragment map by the caller;
-      // depth is bounded conservatively by treating them as a single level.
-      max = Math.max(max, 1);
-    }
-  }
-  return max;
-}
-
-/**
- * Count the total number of field selections in a document, including fields
- * nested inside inline fragments and fragment spreads.
- */
-function countQueryFields(
-  selectionSet: SelectionSetNode | undefined,
-  fragments: Map<string, FragmentDefinitionNode>
-): number {
-  if (!selectionSet) return 0;
-  let count = 0;
-  for (const selection of selectionSet.selections) {
-    if (selection.kind === Kind.FIELD) {
-      count += 1 + countQueryFields(selection.selectionSet, fragments);
-    } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-      count += countQueryFields(selection.selectionSet, fragments);
-    } else if (selection.kind === Kind.FRAGMENT_SPREAD) {
-      const fragment = fragments.get(selection.name.value);
-      if (fragment) {
-        count += countQueryFields(fragment.selectionSet, fragments);
-      }
-    }
-  }
-  return count;
-}
-
-/**
- * Estimate the cost of a query as `fields * contributorsLimit`, so that a
- * request asking for many fields over a large page is rejected before it can
- * amplify load on the registrations store.
- */
-function estimateQueryCost(
-  document: { definitions: readonly DefinitionNode[] },
+function resolveVerificationStatus(
+  valueNode: ValueNode | undefined,
   variables: Record<string, unknown>
-): { cost: number; limit: number; fields: number } {
+): VerificationStatusResult {
+  const message = `contributors.verificationStatus must be one of ${VERIFICATION_STATUSES.join(
+    ", "
+  )}`;
+
+  if (!valueNode || valueNode.kind === Kind.NULL) {
+    return { ok: true, status: undefined };
+  }
+
+  let raw: unknown;
+
+  if (valueNode.kind === Kind.VARIABLE) {
+    const variableName = valueNode.name.value;
+    if (!(variableName in variables)) {
+      return { ok: true, status: undefined };
+    }
+    const coercionErrors: GraphQLError[] = [];
+    const coerced = coerceInputValue(
+      variables[variableName],
+      verificationStatusEnum,
+      (_path, _invalidValue, error) => {
+        coercionErrors.push(error);
+      }
+    );
+    if (coercionErrors.length > 0) {
+      return {
+        ok: false,
+        error: `${message} — $${variableName} is invalid: ${coercionErrors[0].message}`,
+      };
+    }
+    raw = coerced;
+  } else {
+    raw = valueFromAST(valueNode, verificationStatusEnum);
+    if (raw === undefined) {
+      return { ok: false, error: message };
+    }
+  }
+
+  if (raw === null || raw === undefined) {
+    return { ok: true, status: undefined };
+  }
+
+  if (
+    typeof raw !== "string" ||
+    !(VERIFICATION_STATUSES as readonly string[]).includes(raw)
+  ) {
+    return { ok: false, error: message };
+  }
+
+  return { ok: true, status: raw as VerificationStatus };
+}
+
+type VerificationStatusResult =
+  | { ok: true; status: VerificationStatus | undefined }
+  | { ok: false; error: string };
+
+function analyzeDocument(
+  definitions: readonly DefinitionNode[],
+  variables: Record<string, unknown>
+): string | null {
   const fragments = new Map<string, FragmentDefinitionNode>();
-  for (const definition of document.definitions) {
-    if (definition.kind === Kind.FRAGMENT_DEFINITION) {
+  for (const definition of definitions) {
+    if (definition.kind === "FragmentDefinition") {
       fragments.set(definition.name.value, definition);
     }
   }
 
-  let fields = 0;
-  let limit = DEFAULT_CONTRIBUTORS;
+  let fieldCount = 0;
+  let cost = 0;
+  let tooDeep = false;
+  let pageSizeError: string | null = null;
+  let verificationStatusError: string | null = null;
 
-  for (const definition of document.definitions) {
-    if (definition.kind !== Kind.OPERATION_DEFINITION) continue;
-    fields += countQueryFields(definition.selectionSet, fragments);
-    for (const selection of definition.selectionSet.selections) {
-      if (selection.kind !== Kind.FIELD) continue;
-      if (selection.name.value !== "contributors") continue;
-      const firstArg = selection.arguments?.find((arg) => arg.name.value === "first");
-      const resolved = resolveContributorsLimit(firstArg?.value, variables);
-      if (resolved.ok) {
-        limit = Math.max(limit, resolved.limit);
+  function inspect(
+    selectionSet: SelectionSetNode,
+    depth: number,
+    multiplier: number,
+    fragmentPath: Set<string>
+  ) {
+    for (const selection of selectionSet.selections) {
+      if (selection.kind === "Field") {
+        const nextDepth = depth + 1;
+        fieldCount += 1;
+        if (nextDepth > MAX_QUERY_DEPTH) tooDeep = true;
+
+        let childMultiplier = multiplier;
+        if (selection.name.value === "contributors") {
+          if (!pageSizeError) {
+            const firstArgument = selection.arguments?.find(
+              (argument) => argument.name.value === "first"
+            );
+            const resolved = resolveContributorsLimit(firstArgument?.value, variables);
+            if (!resolved.ok) {
+              // Stop growing the multiplier: an unusable page size must not be
+              // able to widen the rest of the cost walk.
+              pageSizeError = resolved.error;
+              childMultiplier = multiplier;
+            } else {
+              // Multiplier comes from the validated, coerced limit — never a raw
+              // variable value.
+              childMultiplier *= resolved.limit;
+            }
+          }
+
+          if (!verificationStatusError) {
+            const statusArgument = selection.arguments?.find(
+              (argument) => argument.name.value === "verificationStatus"
+            );
+            const resolvedStatus = resolveVerificationStatus(
+              statusArgument?.value,
+              variables
+            );
+            if (!resolvedStatus.ok) {
+              verificationStatusError = resolvedStatus.error;
+            }
+          }
+        }
+
+        cost += multiplier;
+        if (selection.selectionSet) {
+          inspect(selection.selectionSet, nextDepth, childMultiplier, fragmentPath);
+        }
+      } else if (selection.kind === "InlineFragment") {
+        inspect(selection.selectionSet, depth, multiplier, fragmentPath);
+      } else if (!fragmentPath.has(selection.name.value)) {
+        const fragment = fragments.get(selection.name.value);
+        if (fragment) {
+          const nextPath = new Set(fragmentPath);
+          nextPath.add(selection.name.value);
+          inspect(fragment.selectionSet, depth, multiplier, nextPath);
+        }
       }
     }
   }
 
-  return { cost: fields * limit, limit, fields };
+  for (const definition of definitions) {
+    if (definition.kind === "OperationDefinition") {
+      if (definition.operation !== "query") {
+        return "Only read-only query operations are supported";
+      }
+      inspect(definition.selectionSet, 0, 1, new Set());
+    }
+  }
+
+  if (tooDeep) return `Query depth exceeds the limit of ${MAX_QUERY_DEPTH}`;
+  if (pageSizeError) return pageSizeError;
+  if (fieldCount > MAX_QUERY_FIELDS) {
+    return `Query field count exceeds the limit of ${MAX_QUERY_FIELDS}`;
+  }
+  if (cost > MAX_QUERY_COST) {
+    return `Query cost exceeds the limit of ${MAX_QUERY_COST}`;
+  }
+  return null;
 }
 
-function jsonError(
-  status: number,
-  code: string,
-  message: string,
-  extra?: Record<string, unknown>
-): NextResponse {
-  return NextResponse.json(
-    { errors: [{ message, extensions: { code, ...extra } }] },
-    { status }
-  );
+/**
+ * Persisted-query allowlist mode (opt-in).
+ *
+ * When `GRAPHQL_PERSISTED_QUERIES_ONLY=1`, the endpoint refuses to execute any
+ * query text that is not identified by a known persisted-query hash. Clients
+ * send the hash via the `X-Persisted-Query-Hash` header (or the
+ * `extensions.persistedQueryHash` field of the JSON body) and may omit the
+ * `query` field entirely. Unknown hashes, missing hashes, and inline query text
+ * are rejected with stable reason codes so operators can alert on them.
+ *
+ * The allowlist is supplied by operators as a comma-separated list of
+ * `sha256:<hex>` entries in `GRAPHQL_PERSISTED_QUERY_ALLOWLIST`. Hashes are
+ * compared case-insensitively after normalising the `sha256:` prefix. When the
+ * mode is enabled but the allowlist is empty, every request is rejected —
+ * fail-closed by design.
+ */
+const PERSISTED_QUERIES_ONLY = process.env.GRAPHQL_PERSISTED_QUERIES_ONLY === "1";
+
+const PERSISTED_QUERY_HASH_PATTERN = /^sha256:[0-9a-f]{64}$/i;
+
+const PERSISTED_QUERY_ALLOWLIST: ReadonlySet<string> = new Set(
+  (process.env.GRAPHQL_PERSISTED_QUERY_ALLOWLIST ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0)
+);
+
+const PERSISTED_QUERY_REASON = {
+  MISSING_HASH: "PERSISTED_QUERY_HASH_REQUIRED",
+  MALFORMED_HASH: "PERSISTED_QUERY_HASH_MALFORMED",
+  UNKNOWN_HASH: "PERSISTED_QUERY_HASH_UNKNOWN",
+  INLINE_QUERY: "PERSISTED_QUERY_INLINE_FORBIDDEN",
+} as const;
+
+type PersistedQueryResult =
+  | { ok: true }
+  | { ok: false; reason: string; message: string };
+
+/**
+ * Enforce persisted-query allowlist mode for a single request.
+ *
+ * Returns `{ ok: true }` when the mode is disabled (default) or when the
+ * supplied hash is present, well-formed, and present in the allowlist. All
+ * failure branches return a stable reason code and a client-safe message that
+ * never echoes the raw hash or the allowlist contents.
+ */
+function enforcePersistedQueryAllowlist(
+  hashHeader: string | null,
+  bodyHash: unknown,
+  hasInlineQuery: boolean
+): PersistedQueryResult {
+  if (!PERSISTED_QUERIES_ONLY) return { ok: true };
+
+  const rawHash =
+    typeof hashHeader === "string" && hashHeader.length > 0
+      ? hashHeader
+      : typeof bodyHash === "string" && bodyHash.length > 0
+        ? bodyHash
+        : null;
+
+  if (rawHash === null) {
+    return {
+      ok: false,
+      reason: PERSISTED_QUERY_REASON.MISSING_HASH,
+      message:
+        "Persisted-query mode is enabled: supply X-Persisted-Query-Hash (sha256:<hex>).",
+    };
+  }
+
+  const normalised = rawHash.trim().toLowerCase();
+  if (!PERSISTED_QUERY_HASH_PATTERN.test(normalised)) {
+    return {
+      ok: false,
+      reason: PERSISTED_QUERY_REASON.MALFORMED_HASH,
+      message: "Persisted-query hash must match sha256:<64 hex chars>.",
+    };
+  }
+
+  if (!PERSISTED_QUERY_ALLOWLIST.has(normalised)) {
+    return {
+      ok: false,
+      reason: PERSISTED_QUERY_REASON.UNKNOWN_HASH,
+      message: "Persisted-query hash is not in the allowlist.",
+    };
+  }
+
+  if (hasInlineQuery) {
+    return {
+      ok: false,
+      reason: PERSISTED_QUERY_REASON.INLINE_QUERY,
+      message:
+        "Persisted-query mode is enabled: inline query text is not accepted.",
+    };
+  }
+
+  return { ok: true };
 }
 
-export async function POST(request: NextRequest): Promise<NextResponse> {
-  const ip = extractClientIp(request);
-  const rate = checkRateLimit(`graphql:${ip}`, {
+export async function POST(request: NextRequest) {
+  const clientIp = extractClientIp(request);
+  const rateLimit = checkRateLimit(`graphql:${clientIp}`, {
     windowMs: 60_000,
     maxRequests: MAX_REQUESTS_PER_MINUTE,
   });
-  if (!rate.allowed) {
+  const rateLimitHeaders = buildRateLimitHeaders(
+    rateLimit,
+    MAX_REQUESTS_PER_MINUTE
+  );
+  if (!rateLimit.allowed) {
     return NextResponse.json(
-      {
-        errors: [
-          {
-            message: "Too many requests",
-            extensions: { code: "RATE_LIMITED" },
-          },
-        ],
-      },
-      { status: 429, headers: buildRateLimitHeaders(rate, MAX_REQUESTS_PER_MINUTE) }
+      { errors: [{ message: "Rate limit exceeded" }] },
+      { status: 429, headers: rateLimitHeaders }
     );
   }
 
-  // Field-level authorization: public fields (stats) are open; maintainer-only
-  // fields (contributors) resolve to a FORBIDDEN error without a session.
-  const maintainerSession = await requireMaintainerSession();
+  const bodyText = await request.text();
+  if (Buffer.byteLength(bodyText, "utf8") > MAX_QUERY_BYTES) {
+    return NextResponse.json(
+      { errors: [{ message: "Query body is too large" }] },
+      { status: 413, headers: rateLimitHeaders }
+    );
+  }
 
-  let body: unknown;
+  let body: { query?: unknown; variables?: unknown; extensions?: unknown };
   try {
-    body = await request.json();
+    body = JSON.parse(bodyText);
   } catch {
-    return jsonError(400, "INVALID_JSON", "Request body must be valid JSON.");
+    return NextResponse.json(
+      { errors: [{ message: "Invalid JSON body" }] },
+      { status: 400, headers: rateLimitHeaders }
+    );
   }
 
-  if (typeof body !== "object" || body === null || Array.isArray(body)) {
-    return jsonError(400, "INVALID_BODY", "Request body must be a JSON object.");
-  }
-
-  const payload = body as {
-    query?: unknown;
-    variables?: unknown;
-    extensions?: unknown;
-  };
-
-  const rawQuery = payload.query;
-  const hasInlineQuery = typeof rawQuery === "string" && rawQuery.length > 0;
-
-  if (rawQuery !== undefined && typeof rawQuery !== "string") {
-    return jsonError(400, "INVALID_QUERY", "`query` must be a string.");
-  }
-
+  // Persisted-query allowlist (opt-in, #804).
   const extensions =
-    typeof payload.extensions === "object" && payload.extensions !== null
-      ? (payload.extensions as Record<string, unknown>)
+    body && typeof body.extensions === "object" && body.extensions !== null
+      ? (body.extensions as Record<string, unknown>)
       : undefined;
-  const bodyHash = extensions?.persistedQueryHash;
-
   const persisted = enforcePersistedQueryAllowlist(
     request.headers.get("x-persisted-query-hash"),
-    bodyHash,
-    hasInlineQuery
+    extensions?.persistedQueryHash,
+    typeof body?.query === "string" && body.query.length > 0
   );
   if (!persisted.ok) {
-    return jsonError(400, persisted.reason, persisted.message);
-  }
-
-  if (!hasInlineQuery) {
-    return jsonError(
-      400,
-      "MISSING_QUERY",
-      "`query` is required unless persisted-query mode is enabled."
-    );
-  }
-
-  const query = rawQuery as string;
-  if (Buffer.byteLength(query, "utf8") > MAX_QUERY_BYTES) {
-    return jsonError(
-      413,
-      "QUERY_TOO_LARGE",
-      `Query exceeds the ${MAX_QUERY_BYTES}-byte limit.`
-    );
-  }
-
-  let document: ReturnType<typeof parse>;
-  try {
-    document = parse(query);
-  } catch (error) {
-    const message =
-      error instanceof GraphQLError ? error.message : "Query could not be parsed.";
-    return jsonError(400, "PARSE_ERROR", message);
-  }
-
-  const validationErrors = validate(schema, document, [
-    ...(INTROSPECTION_DISABLED ? [NoSchemaIntrospectionCustomRule] : []),
-  ]);
-  if (validationErrors.length > 0) {
     return NextResponse.json(
-      {
-        errors: validationErrors.map((error) => ({
-          message: error.message,
-          locations: error.locations,
-          extensions: { code: "VALIDATION_ERROR" },
-        })),
-      },
-      { status: 400 }
+      { errors: [{ message: persisted.message, extensions: { code: persisted.reason } }] },
+      { status: 400, headers: rateLimitHeaders }
     );
   }
 
-  const depth = Math.max(
-    ...document.definitions.map((definition) =>
-      definition.kind === Kind.OPERATION_DEFINITION
-        ? computeQueryDepth(definition.selectionSet)
-        : 0
-    )
-  );
-  if (depth > MAX_QUERY_DEPTH) {
-    return jsonError(
-      400,
-      "QUERY_TOO_DEEP",
-      `Query depth ${depth} exceeds the ${MAX_QUERY_DEPTH} limit.`
+  if (typeof body.query !== "string") {
+    return NextResponse.json(
+      { errors: [{ message: "A query string is required" }] },
+      { status: 400, headers: rateLimitHeaders }
     );
   }
 
   const variables =
-    typeof payload.variables === "object" && payload.variables !== null
-      ? (payload.variables as Record<string, unknown>)
+    body.variables && typeof body.variables === "object" && !Array.isArray(body.variables)
+      ? (body.variables as Record<string, unknown>)
       : {};
 
-  const { cost, fields } = estimateQueryCost(document, variables);
-  if (fields > MAX_QUERY_FIELDS) {
-    return jsonError(
-      400,
-      "QUERY_TOO_MANY_FIELDS",
-      `Query field count ${fields} exceeds the ${MAX_QUERY_FIELDS} limit.`
-    );
-  }
-  if (cost > MAX_QUERY_COST) {
-    return jsonError(
-      400,
-      "QUERY_TOO_COSTLY",
-      `Query cost ${cost} exceeds the ${MAX_QUERY_COST} limit.`
+  let document;
+  try {
+    document = parse(body.query);
+  } catch (error) {
+    return NextResponse.json(
+      { errors: [{ message: error instanceof Error ? error.message : "Invalid GraphQL query" }] },
+      { status: 400, headers: rateLimitHeaders }
     );
   }
 
+  const limitError = analyzeDocument(document.definitions, variables);
+  if (limitError) {
+    return NextResponse.json(
+      { errors: [{ message: limitError }] },
+      { status: 400, headers: rateLimitHeaders }
+    );
+  }
+
+  // A rules array REPLACES graphql's defaults, so keep specifiedRules.
+  const validationRules = [
+    ...specifiedRules,
+    ...(process.env.NODE_ENV === "production" ||
+    process.env.GRAPHQL_DISABLE_INTROSPECTION === "1"
+      ? [NoSchemaIntrospectionCustomRule]
+      : []),
+  ];
+  const validationErrors = validate(schema, document, validationRules);
+  if (validationErrors.length > 0) {
+    return NextResponse.json(
+      { errors: validationErrors.map((error) => ({ message: error.message })) },
+      { status: 400, headers: rateLimitHeaders }
+    );
+  }
+
+  const session = await requireMaintainerSession();
   const result = await graphql({
     schema,
-    source: query,
+    source: body.query,
     variableValues: variables,
-    contextValue: { isMaintainer: maintainerSession !== null },
+    contextValue: { isMaintainer: Boolean(session) },
   });
 
-  return NextResponse.json(result, { status: 200 });
+  return NextResponse.json(result, { headers: rateLimitHeaders });
 }

@@ -85,7 +85,7 @@ describe("GET /api/health", () => {
     vi.mocked(prisma.registration.findMany).mockResolvedValue([] as never);
     vi.mocked(buildStalenessSummary).mockReturnValue(freshSummary());
 
-    const res = await GET();
+    const res = await GET(new Request("http://localhost/api/health"));
     const json: HealthResponse = await res.json();
 
     expect(res.status).toBe(200);
@@ -112,7 +112,7 @@ describe("GET /api/health", () => {
     vi.mocked(prisma.registration.findMany).mockResolvedValue([] as never);
     vi.mocked(buildStalenessSummary).mockReturnValue(freshSummary());
 
-    const res = await GET();
+    const res = await GET(new Request("http://localhost/api/health"));
     const json: HealthResponse = await res.json();
 
     expect(json.status).toBe("degraded");
@@ -131,7 +131,7 @@ describe("GET /api/health", () => {
     vi.mocked(prisma.registration.findMany).mockResolvedValue([] as never);
     vi.mocked(buildStalenessSummary).mockReturnValue(freshSummary());
 
-    const res = await GET();
+    const res = await GET(new Request("http://localhost/api/health"));
     const json: HealthResponse = await res.json();
 
     expect(json.status).toBe("degraded");
@@ -145,7 +145,7 @@ describe("GET /api/health", () => {
     vi.mocked(prisma.registration.findMany).mockResolvedValue([] as never);
     vi.mocked(buildStalenessSummary).mockReturnValue(staleSummary());
 
-    const res = await GET();
+    const res = await GET(new Request("http://localhost/api/health"));
     const json: HealthResponse = await res.json();
 
     expect(res.status).toBe(200);
@@ -159,7 +159,7 @@ describe("GET /api/health", () => {
     mockProbesOk();
     vi.mocked(prisma.$queryRaw).mockRejectedValue(new Error("Connection refused"));
 
-    const res = await GET();
+    const res = await GET(new Request("http://localhost/api/health"));
     const json: HealthResponse = await res.json();
 
     expect(res.status).toBe(200);
@@ -176,7 +176,7 @@ describe("GET /api/health", () => {
       new Error("Query timeout")
     );
 
-    const res = await GET();
+    const res = await GET(new Request("http://localhost/api/health"));
     const json: HealthResponse = await res.json();
 
     expect(json.status).toBe("degraded");
@@ -189,7 +189,7 @@ describe("GET /api/health", () => {
     vi.mocked(prisma.registration.findMany).mockResolvedValue([] as never);
     vi.mocked(buildStalenessSummary).mockReturnValue(freshSummary());
 
-    const res = await GET();
+    const res = await GET(new Request("http://localhost/api/health"));
     const cc = res.headers.get("Cache-Control");
     expect(cc).toContain("public");
     expect(cc).toContain("max-age=30");
@@ -201,7 +201,7 @@ describe("GET /api/health", () => {
     vi.mocked(prisma.registration.findMany).mockResolvedValue([] as never);
     vi.mocked(buildStalenessSummary).mockReturnValue(staleSummary());
 
-    const res = await GET();
+    const res = await GET(new Request("http://localhost/api/health"));
     const text = await res.text();
 
     expect(text).not.toMatch(/postgresql:\/\//);
@@ -219,7 +219,7 @@ describe("GET /api/health", () => {
     vi.mocked(prisma.registration.findMany).mockResolvedValue([] as never);
     vi.mocked(buildStalenessSummary).mockReturnValue(freshSummary());
 
-    const res = await GET();
+    const res = await GET(new Request("http://localhost/api/health"));
     const json: HealthResponse = await res.json();
 
     expect(json.checks.horizon.latencyMs).toBeGreaterThanOrEqual(0);
@@ -232,7 +232,7 @@ describe("GET /api/health", () => {
     vi.mocked(prisma.registration.findMany).mockResolvedValue([] as never);
     vi.mocked(buildStalenessSummary).mockReturnValue(freshSummary());
 
-    const res = await GET();
+    const res = await GET(new Request("http://localhost/api/health"));
     const json: HealthResponse = await res.json();
     expect(json.checks.database.error).toBeUndefined();
   });
