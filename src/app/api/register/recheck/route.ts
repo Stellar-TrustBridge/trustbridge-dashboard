@@ -39,13 +39,16 @@ function deriveReasonCode(result: {
   funded: boolean;
   trustline: boolean;
   trustline_authorized: boolean;
-  spendable_xlm_balance: number;
+  /** Horizon returns decimal strings; numbers are accepted too. */
+  spendable_xlm_balance: string | number;
 }): RecheckReasonCode {
   if (!result.funded) return "ACCOUNT_UNFUNDED";
   if (!result.trustline || !result.trustline_authorized) {
     return "ACCOUNT_NO_TRUSTLINE";
   }
-  if (result.spendable_xlm_balance <= 0) return "ACCOUNT_LOW_BALANCE";
+  const spendable = Number(result.spendable_xlm_balance);
+  // Fail closed: an unparseable balance is treated as not spendable.
+  if (!Number.isFinite(spendable) || spendable <= 0) return "ACCOUNT_LOW_BALANCE";
   return "READY";
 }
 

@@ -32,8 +32,6 @@ export interface BanEnforcement {
   bannedAt?: Date;
 }
 
-const BAN_APPEAL_OUTCOMES: readonly BanAppealOutcome[] = ["pending", "approved", "denied"];
-
 /**
  * Stable reason codes for ban/unban failures (issue #660).
  * Callers map these to HTTP status codes; audit trails always record them.

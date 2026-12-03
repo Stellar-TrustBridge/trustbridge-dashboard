@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { isFreezeWindowActive } from "@/lib/freeze-window";
+import { buildFreezeWindowPayload, isFreezeWindowActive } from "@/lib/freeze-window";
 import {
   checkRateLimit,
   extractClientIp,
@@ -154,6 +154,7 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  const payload = buildFreezeWindowPayload(status);
   return NextResponse.json(
     {
       active: status.active,
@@ -163,8 +164,8 @@ export async function GET(request: NextRequest) {
       // Org-timezone display (issue #656).  Optional fields — older
       // freeze-window implementations that don't expose them yield null so
       // the payload shape stays backward compatible.
-      timezone: status.timezone ?? null,
-      display: status.display ?? null,
+      timezone: payload.timezone,
+      display: { start: payload.startDisplay, end: payload.endDisplay },
     },
     {
       status: 200,

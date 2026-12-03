@@ -16,7 +16,7 @@ import {
   buildContributorsCsv,
   getContributorsCsvFilename,
   streamContributorsCsv,
-  CSV_EXPORT_STREAM_THRESHOLD,
+  CSV_STREAMING_ROW_THRESHOLD,
 } from "@/lib/csv-export";
 import {
   checkRateLimit,
@@ -100,7 +100,7 @@ export async function GET(request: NextRequest) {
         contributorCount: total,
         filename,
         mode:
-          contributors.length >= CSV_EXPORT_STREAM_THRESHOLD
+          contributors.length >= CSV_STREAMING_ROW_THRESHOLD
             ? "stream"
             : "buffered",
       },
@@ -114,7 +114,7 @@ export async function GET(request: NextRequest) {
 
     // Large exports stream incrementally to avoid buffering the whole dataset
     // in memory. Small exports keep the existing buffered response shape.
-    if (contributors.length >= CSV_EXPORT_STREAM_THRESHOLD) {
+    if (contributors.length >= CSV_STREAMING_ROW_THRESHOLD) {
       const stream = streamContributorsCsv(contributors, {
         signal: request.signal,
       });

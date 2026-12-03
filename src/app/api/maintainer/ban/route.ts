@@ -6,7 +6,7 @@ import { invalidateContributorListCaches } from "@/lib/cache-tags";
 import {
   banContributor,
   unbanContributor,
-  previewBulkBan,
+  dryRunBulkBan,
   BanServiceError,
 } from "@/lib/ban-service";
 
@@ -83,14 +83,11 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const report = await previewBulkBan({
+      // Dry run only: no ban state is touched, so no actor/reason is needed.
+      const report = await dryRunBulkBan({
         githubUsernames: Array.isArray(body.githubUsernames)
           ? body.githubUsernames
           : [],
-        actorId: session.user.id,
-        actorLogin: session.user.githubUsername ?? null,
-        reason,
-        locale,
       });
 
       return NextResponse.json({

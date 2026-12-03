@@ -5,7 +5,7 @@ import { authOptions } from "@/lib/auth";
 import {
   getAddressHistoryPage,
   projectAddressHistoryEntry,
-  resolveAddressHistoryRedactionMode,
+  resolveRedactionMode,
 } from "@/lib/address-history";
 import { recordAuditLog } from "@/lib/audit";
 import { validateCsrfToken } from "@/lib/csrf";
@@ -52,10 +52,11 @@ export async function GET(request: NextRequest) {
       : session.user.id;
   const isMaintainerLookup = targetUserId !== session.user.id;
 
-  const redactionMode = resolveAddressHistoryRedactionMode({
+  const viewer = {
     isSelf: targetUserId === session.user.id,
     isMaintainer: Boolean(session.user.isMaintainer),
-  });
+  };
+  const redactionMode = resolveRedactionMode(viewer);
 
   const cursor = request.nextUrl.searchParams.get("cursor") ?? undefined;
   const rawLimit = request.nextUrl.searchParams.get("limit");
@@ -65,11 +66,7 @@ export async function GET(request: NextRequest) {
 
   const page = await getAddressHistoryPage(targetUserId, { cursor, limit });
   const history = page.history.map((record) =>
-    projectAddressHistoryEntry(record, {
-      isSelf: targetUserId === session.user.id,
-      isMaintainer: Boolean(session.user.isMaintainer),
-      mode: redactionMode,
-    })
+    projectAddressHistoryEntry(record, viewer)
   );
 
   if (isMaintainerLookup) {

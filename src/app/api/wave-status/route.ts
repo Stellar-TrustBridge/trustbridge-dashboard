@@ -5,7 +5,7 @@ import {
   extractClientIp,
   buildRateLimitHeaders,
 } from "@/lib/rate-limit";
-import { getWavePublicStatus } from "@/lib/wave-status";
+import { getWavePublicStatus } from "@/lib/wave-status-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

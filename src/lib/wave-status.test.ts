@@ -16,10 +16,10 @@ import { describe, expect, it } from "vitest";
 import {
   composeBannerMessage,
   deriveOverallStatus,
-  getWavePublicStatus,
   type WavePublicLagSignal,
   type WavePublicFreezeSignal,
 } from "./wave-status";
+import { getWavePublicStatus } from "./wave-status-server";
 
 // ---------------------------------------------------------------------------
 // Fixtures

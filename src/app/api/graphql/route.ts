@@ -150,8 +150,7 @@ function enforcePersistedQueryAllowlist(
   return { ok: true };
 }
 
-const VERIFICATION_STATUSES = ["verified", "unverified", "banned"] as const;
-type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
+type VerificationStatus = "verified" | "unverified" | "banned";
 
 const verificationStatusEnum = new GraphQLEnumType({
   name: "VerificationStatus",
@@ -332,43 +331,6 @@ type ContributorsLimit =
   | { ok: false; error: string };
 
 /**
- * Validate the `contributors(verificationStatus:)` argument.
- *
- * The enum type already rejects unknown literals during validation, but a
- * variable can carry an arbitrary JSON value that bypasses the enum check, so
- * variables are coerced against the enum type here and rejected with a stable
- * message when they do not match one of the declared values.
- */
-function resolveVerificationStatus(
-  valueNode: ValueNode | undefined,
-  variables: Record<string, unknown>
-): VerificationStatus | undefined {
-  if (!valueNode || valueNode.kind === Kind.NULL) return undefined;
-
-  let raw: unknown;
-  if (valueNode.kind === Kind.VARIABLE) {
-    const variableName = valueNode.name.value;
-    if (!(variableName in variables)) return undefined;
-    const coercionErrors: GraphQLError[] = [];
-    raw = coerceInputValue(
-      variables[variableName],
-      verificationStatusEnum,
-      (_path, _invalidValue, error) => {
-        coercionErrors.push(error);
-      }
-    );
-    if (coercionErrors.length > 0) return undefined;
-  } else {
-    raw = valueFromAST(valueNode, verificationStatusEnum);
-  }
-
-  if (typeof raw !== "string") return undefined;
-  return (VERIFICATION_STATUSES as readonly string[]).includes(raw)
-    ? (raw as VerificationStatus)
-    : undefined;
-}
-
-/**
  * Compute the maximum selection depth of a document, counting nested
  * selection sets. Used to bound query complexity before execution.
  */
@@ -423,7 +385,7 @@ function countQueryFields(
 function estimateQueryCost(
   document: { definitions: readonly DefinitionNode[] },
   variables: Record<string, unknown>
-): { cost: number; limit: number } {
+): { cost: number; limit: number; fields: number } {
   const fragments = new Map<string, FragmentDefinitionNode>();
   for (const definition of document.definitions) {
     if (definition.kind === Kind.FRAGMENT_DEFINITION) {
@@ -448,7 +410,7 @@ function estimateQueryCost(
     }
   }
 
-  return { cost: fields * limit, limit };
+  return { cost: fields * limit, limit, fields };
 }
 
 function jsonError(
@@ -588,7 +550,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       ? (payload.variables as Record<string, unknown>)
       : {};
 
-  const { cost } = estimateQueryCost(document, variables);
+  const { cost, fields } = estimateQueryCost(document, variables);
+  if (fields > MAX_QUERY_FIELDS) {
+    return jsonError(
+      400,
+      "QUERY_TOO_MANY_FIELDS",
+      `Query field count ${fields} exceeds the ${MAX_QUERY_FIELDS} limit.`
+    );
+  }
   if (cost > MAX_QUERY_COST) {
     return jsonError(
       400,
