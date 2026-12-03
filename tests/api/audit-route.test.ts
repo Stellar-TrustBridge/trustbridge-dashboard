@@ -132,29 +132,31 @@ describe("GET /api/audit — limit behaviour", () => {
     expect(getRecentAuditLog).toHaveBeenCalledWith(10);
   });
 
-  it("uses the default when the limit param is 0 (invalid)", async () => {
+  it("rejects a 0 limit with invalid_limit (no silent default)", async () => {
     vi.mocked(requireOperator).mockResolvedValue(MAINTAINER_SESSION);
-    vi.mocked(getRecentAuditLog).mockResolvedValue(makeEntries(50));
 
-    await GET(request("http://localhost/api/audit?limit=0"));
-    // limit=0 is not > 0, so the route falls back to 50
-    expect(getRecentAuditLog).toHaveBeenCalledWith(50);
+    const res = await GET(request("http://localhost/api/audit?limit=0"));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("invalid_limit");
+    expect(getRecentAuditLog).not.toHaveBeenCalled();
   });
 
-  it("uses the default when the limit param is negative", async () => {
+  it("rejects a negative limit with invalid_limit (no silent default)", async () => {
     vi.mocked(requireOperator).mockResolvedValue(MAINTAINER_SESSION);
-    vi.mocked(getRecentAuditLog).mockResolvedValue(makeEntries(50));
 
-    await GET(request("http://localhost/api/audit?limit=-5"));
-    expect(getRecentAuditLog).toHaveBeenCalledWith(50);
+    const res = await GET(request("http://localhost/api/audit?limit=-5"));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("invalid_limit");
+    expect(getRecentAuditLog).not.toHaveBeenCalled();
   });
 
-  it("uses the default when the limit param is non-numeric", async () => {
+  it("rejects a non-numeric limit with invalid_limit (no silent default)", async () => {
     vi.mocked(requireOperator).mockResolvedValue(MAINTAINER_SESSION);
-    vi.mocked(getRecentAuditLog).mockResolvedValue(makeEntries(50));
 
-    await GET(request("http://localhost/api/audit?limit=abc"));
-    expect(getRecentAuditLog).toHaveBeenCalledWith(50);
+    const res = await GET(request("http://localhost/api/audit?limit=abc"));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("invalid_limit");
+    expect(getRecentAuditLog).not.toHaveBeenCalled();
   });
 
   it("passes limit=200 when explicitly requested (library-enforced ceiling)", async () => {

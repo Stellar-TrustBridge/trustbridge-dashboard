@@ -17,7 +17,10 @@ vi.mock("@/lib/audit", () => ({
   recordAuditLog: vi.fn(),
   getRecentAuditLog: vi.fn(),
 }));
-vi.mock("@/lib/audit-format", () => ({ summarizeAuditLog: vi.fn(() => ({})) }));
+vi.mock("@/lib/audit-format", () => ({
+  summarizeAuditLog: vi.fn(() => ({})),
+  hashAuditBundle: vi.fn(() => "test-hash"),
+}));
 vi.mock("@/lib/background-queue", () => ({
   backgroundQueue: {
     enqueue: vi.fn(),
@@ -342,11 +345,12 @@ describe("GET /api/audit — role enforcement", () => {
     expect(getRecentAuditLog).toHaveBeenCalledWith(50);
   });
 
-  it("ignores invalid (non-numeric) limit and uses default", async () => {
+  it("rejects an invalid (non-numeric) limit with invalid_limit", async () => {
     mockMaintainer();
-    vi.mocked(getRecentAuditLog).mockResolvedValue([]);
     const req = new NextRequest("http://localhost:3000/api/audit?limit=abc");
-    await getAudit(req);
-    expect(getRecentAuditLog).toHaveBeenCalledWith(50);
+    const res = await getAudit(req);
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("invalid_limit");
+    expect(getRecentAuditLog).not.toHaveBeenCalled();
   });
 });

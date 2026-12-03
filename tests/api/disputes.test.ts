@@ -8,6 +8,9 @@ vi.mock("next-auth", () => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    auditLog: {
+      create: vi.fn(),
+    },
     disputeProof: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
@@ -558,7 +561,7 @@ describe("PATCH /api/disputes", () => {
     );
   });
 
-  it("does not track another close event when the dispute was already closed", async () => {
+  it("rejects re-closing an already closed dispute and tracks no close event", async () => {
     vi.mocked(getServerSession).mockResolvedValue({
       user: { id: "user-1", isMaintainer: true },
     } as any);
@@ -581,7 +584,9 @@ describe("PATCH /api/disputes", () => {
       request("PATCH", { disputeId: "d-1", status: "REJECTED" })
     );
 
-    expect(res.status).toBe(200);
+    // State machine (#736): VALIDATED/REJECTED are terminal.
+    expect(res.status).toBe(409);
+    expect(prisma.disputeProof.update).not.toHaveBeenCalled();
     expect(trackServerDisputeClosed).not.toHaveBeenCalled();
   });
 });

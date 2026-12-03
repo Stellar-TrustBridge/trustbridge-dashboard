@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * Tests for useJobProgress — SSE reconnect backoff and stale-state display.
  *

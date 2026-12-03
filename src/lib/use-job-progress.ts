@@ -81,6 +81,7 @@ export function useJobProgress(options?: UseJobProgressOptions): UseJobProgress 
     }
     reconnectAttemptRef.current = 0;
     activeJobIdRef.current = null;
+    setActiveJobId(null);
     setIsStreaming(false);
     setIsReconnecting(false);
     setReconnectAttempt(0);
