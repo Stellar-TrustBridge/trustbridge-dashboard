@@ -186,6 +186,9 @@ describe("checkAddressViaApi", () => {
   });
 
   it("returns an aborted outcome without retrying when cancelled during backoff", async () => {
+    // Backoff uses full jitter in [0, 250ms]; pin it near the top so the
+    // retry cannot fire before the 20ms abort below (flaky on fast runners).
+    vi.spyOn(Math, "random").mockReturnValue(0.99);
     const controller = new AbortController();
     global.fetch = vi
       .fn()
