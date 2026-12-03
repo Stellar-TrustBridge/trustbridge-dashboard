@@ -558,7 +558,7 @@ export function validateVisualBaselineCatalog(
     schemesByGroup.set(entry.groupId, groupSchemes);
   }
 
-  for (const [groupId, schemes] of schemesByGroup.entries()) {
+  for (const [groupId, schemes] of Array.from(schemesByGroup.entries())) {
     if (!schemes.has("light") || !schemes.has("dark")) {
       const missing = !schemes.has("light") ? "light" : "dark";
       issues.push({

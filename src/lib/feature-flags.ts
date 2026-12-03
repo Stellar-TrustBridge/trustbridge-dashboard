@@ -279,3 +279,49 @@ export async function getAllFeatureFlags(): Promise<ResolvedFlag[]> {
   const dbFlags = dbSourceEnabled() ? await readDbFlags() : null;
   return FEATURE_FLAG_KEYS.map((key) => resolve(key, dbFlags));
 }
+
+// ---------------------------------------------------------------------------
+// Restored from 419cd89 (dropped in a later merge; still used).
+// ---------------------------------------------------------------------------
+
+/**
+ * Env-only resolution: env override, otherwise the built-in default. Never
+ * touches the database, so it is safe from the Edge middleware runtime.
+ */
+export function isFeatureEnabledFromEnv(key: FeatureFlagKey): boolean {
+  if (!(key in FEATURE_FLAGS)) return false;
+  const override = envOverride(key);
+  if (override !== undefined) return override;
+  return FEATURE_FLAGS[key].default;
+}
+
+/**
+ * Upsert a flag into the database source and clear the cache.
+ * Throws when the DB source is disabled — callers should surface that to the
+ * admin UI rather than silently no-op.
+ */
+export async function setFeatureFlag(
+  key: FeatureFlagKey,
+  enabled: boolean,
+  updatedById?: string,
+): Promise<void> {
+  if (!(key in FEATURE_FLAGS)) {
+    throw new Error(`Unknown feature flag: ${key}`);
+  }
+  if (!dbSourceEnabled()) {
+    throw new Error(
+      "FEATURE_FLAGS_DB_ENABLED is not set; database flag writes are disabled.",
+    );
+  }
+  await prisma.featureFlag.upsert({
+    where: { key },
+    create: {
+      key,
+      enabled,
+      description: FEATURE_FLAGS[key].description,
+      updatedById: updatedById ?? null,
+    },
+    update: { enabled, updatedById: updatedById ?? null },
+  });
+  clearFeatureFlagCache();
+}

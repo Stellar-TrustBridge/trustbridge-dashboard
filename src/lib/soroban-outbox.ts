@@ -407,7 +407,7 @@ export function claimNextSorobanOutboxEntries(
   const nowMs = options.now ?? Date.now();
 
   const grants: SorobanOutboxClaimGrant[] = [];
-  for (const entry of outbox.values()) {
+  for (const entry of Array.from(outbox.values())) {
     if (grants.length >= batchSize) break;
     const result = claimSorobanOutboxEntry(entry.id, {
       workerId,
@@ -691,7 +691,7 @@ export function getSorobanOutboxLag(
   let failed = 0;
   let oldestPendingAgeMs = 0;
 
-  for (const entry of outbox.values()) {
+  for (const entry of Array.from(outbox.values())) {
     if (entry.status === "PENDING" || entry.status === "PROCESSING") {
       pending += 1;
       const createdAt = Date.parse(entry.createdAt);
@@ -769,4 +769,61 @@ export function getInMemoryOutboxMetrics(): InMemoryOutboxMetrics {
   }
 
   return { total: listSorobanOutbox().length, pending, completed, failed, parked };
+}
+
+/** Outbox lag classification consumed by the deep health probe (Issue #772). */
+export type OutboxLagStatus = "ok" | "lagging" | "error";
+
+/** Stable reason codes for {@link OutboxLagStatus}. */
+export type OutboxLagReason =
+  | "ok"
+  | "no_data"
+  | "lag_exceeded"
+  | "query_failed"
+  | "not_configured";
+
+export interface OutboxLagState {
+  lagStatus: OutboxLagStatus;
+  reason: OutboxLagReason;
+  pendingCount: number;
+  /** Age of the oldest undelivered entry, or `null` when the outbox is drained. */
+  oldestPendingAgeMs: number | null;
+  thresholdMs: number;
+}
+
+/** Default lag threshold: 5 minutes. */
+export const DEFAULT_OUTBOX_LAG_THRESHOLD_MS = 5 * 60 * 1000;
+
+/**
+ * Threshold (ms) above which the oldest pending entry marks the outbox as
+ * lagging. Configurable via `OUTBOX_LAG_THRESHOLD_MS`; invalid or
+ * non-positive values fall back to {@link DEFAULT_OUTBOX_LAG_THRESHOLD_MS}.
+ */
+export function getOutboxLagThresholdMs(): number {
+  const parsed = Number.parseInt(process.env.OUTBOX_LAG_THRESHOLD_MS ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_OUTBOX_LAG_THRESHOLD_MS;
+}
+
+/**
+ * Classify current outbox lag against the configured threshold.
+ *
+ * Read-only. Errors from the underlying snapshot propagate so the health
+ * probe can map them to the stable `query_failed` reason.
+ */
+export async function getOutboxLagState(now: number = Date.now()): Promise<OutboxLagState> {
+  const thresholdMs = getOutboxLagThresholdMs();
+  const snapshot = getSorobanOutboxLag(now);
+
+  if (snapshot.pending === 0) {
+    return { lagStatus: "ok", reason: "ok", pendingCount: 0, oldestPendingAgeMs: null, thresholdMs };
+  }
+
+  const lagging = snapshot.oldestPendingAgeMs > thresholdMs;
+  return {
+    lagStatus: lagging ? "lagging" : "ok",
+    reason: lagging ? "lag_exceeded" : "ok",
+    pendingCount: snapshot.pending,
+    oldestPendingAgeMs: snapshot.oldestPendingAgeMs,
+    thresholdMs,
+  };
 }

@@ -499,3 +499,22 @@ export async function runCronExport(
 export function getLastCronExportResult(): CronExportResult | null {
   return lastResult;
 }
+
+// ---------------------------------------------------------------------------
+// Restored from 419cd89 (dropped in a later merge; still used).
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns the health / last run result of the cron export without triggering a run.
+ */
+export function getLastCronExportHealth(): CronExportResult | null {
+  return lastResult;
+}
+
+/**
+ * Reset in-memory rate-limit and health state between test runs.
+ */
+export function resetCronExportState(): void {
+  lastRunAt = null;
+  lastResult = null;
+}

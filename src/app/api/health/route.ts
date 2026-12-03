@@ -18,8 +18,9 @@ export const dynamic = "force-dynamic";
  * body so operators get a stable contract.
  *
  * Deep readiness (including the Soroban outbox lag probe) is opt-in via
- * `?deep=1` and gated behind the existing authz check inside
- * `runHealthChecks`. Shallow requests keep the public, cacheable contract.
+ * `?deep=1`. It is NOT authz-gated: it only adds outbox backlog counts and
+ * ages, and is never cached. Shallow requests keep the public, cacheable
+ * contract.
  */
 export async function GET(request: Request) {
   const deep = new URL(request.url).searchParams.get("deep") === "1";

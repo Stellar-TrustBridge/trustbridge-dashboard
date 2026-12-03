@@ -341,7 +341,7 @@ export function validateLabelCardinality(
   }
 
   const issues: MetricValidationIssue[] = [];
-  for (const [labelName, values] of valuesByName) {
+  for (const [labelName, values] of Array.from(valuesByName.entries())) {
     if (values.size > MAX_LABEL_CARDINALITY) {
       issues.push({
         code: "LABEL_CARDINALITY_EXCEEDED",

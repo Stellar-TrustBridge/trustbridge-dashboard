@@ -76,7 +76,7 @@ export interface HealthResponse {
      * health vocabulary; `lagStatus` and `reason` carry the precise outbox
      * codes documented in `docs/DEPLOYMENT.md`.
      */
-    outbox: OutboxLagCheck;
+    outbox?: OutboxLagCheck;
   };
   version: string;
 }
@@ -326,4 +326,223 @@ export async function probeOutboxLag(): Promise<OutboxLagCheck> {
   }
 }
 
-/* … rest of file (runHealthChecks etc.) unchanged … */
+/** Probe Horizon by hitting /fee_stats — lightweight, no auth, always available. */
+async function probeHorizon(): Promise<{ ok: boolean; latencyMs: number }> {
+  const url =
+    (process.env.NEXT_PUBLIC_HORIZON_URL?.trim() || "https://horizon.stellar.org") +
+    "/fee_stats";
+  const start = Date.now();
+  try {
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(5_000),
+      headers: { Accept: "application/json" },
+    });
+    return { ok: res.ok, latencyMs: Date.now() - start };
+  } catch {
+    return { ok: false, latencyMs: Date.now() - start };
+  }
+}
+
+/** Probe Soroban RPC by sending a minimal getHealth JSON-RPC call. */
+async function probeSorobanRpc(): Promise<{ ok: boolean; latencyMs: number }> {
+  const url =
+    process.env.SOROBAN_RPC_URL?.trim() || "https://soroban-testnet.stellar.org";
+  const start = Date.now();
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      signal: AbortSignal.timeout(5_000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getHealth" }),
+    });
+    if (!res.ok) return { ok: false, latencyMs: Date.now() - start };
+    const json = (await res.json()) as { result?: { status?: string } };
+    return { ok: json.result?.status === "healthy", latencyMs: Date.now() - start };
+  } catch {
+    return { ok: false, latencyMs: Date.now() - start };
+  }
+}
+
+/**
+ * Probe the Prisma database with a lightweight `SELECT 1`.
+ * Returns a structured probe so DB failures are distinguishable from
+ * queue/RPC failures in the health payload. (#589)
+ */
+async function probeDatabase(): Promise<DependencyProbe> {
+  const start = Date.now();
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    return { status: "ok", latencyMs: Date.now() - start };
+  } catch (err) {
+    captureException(err, { surface: "health", check: "database" });
+    return {
+      status: "error",
+      latencyMs: Date.now() - start,
+      error: err instanceof Error ? err.message : "Unknown database error",
+    };
+  }
+}
+
+/**
+ * Probe the queue backend. The queue is considered healthy when its backing
+ * store is reachable; a missing/unreachable queue degrades (not errors) the
+ * overall status so a queue outage does not mask a healthy DB. (#589)
+ */
+async function probeQueue(): Promise<DependencyProbe> {
+  const start = Date.now();
+  const queueUrl = process.env.QUEUE_HEALTH_URL?.trim();
+  if (!queueUrl) {
+    // No queue backend configured — treat as healthy no-op.
+    return { status: "ok", latencyMs: 0 };
+  }
+  try {
+    const res = await fetch(queueUrl, {
+      signal: AbortSignal.timeout(5_000),
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) {
+      captureException(new Error("Queue health probe failed"), {
+        surface: "health",
+        check: "queue",
+        statusCode: res.status,
+      });
+      return {
+        status: "degraded",
+        latencyMs: Date.now() - start,
+        error: `Queue backend returned ${res.status}`,
+      };
+    }
+    return { status: "ok", latencyMs: Date.now() - start };
+  } catch (err) {
+    captureException(err, { surface: "health", check: "queue" });
+    return {
+      status: "degraded",
+      latencyMs: Date.now() - start,
+      error: err instanceof Error ? err.message : "Unknown queue error",
+    };
+  }
+}
+
+/**
+ * Run all health checks and return a typed HealthResponse.
+ * Called server-side by both the API route and the status page.
+ *
+ * `options.now` injects the clock used for contract-sync lag evaluation so
+ * tests can exercise lag/stall states without waiting on real time (issue
+ * #659).
+ */
+export async function runHealthChecks(
+  options: { now?: number; deep?: boolean } = {}
+): Promise<HealthResponse> {
+  const timestamp = new Date().toISOString();
+  const version = process.env.npm_package_version ?? "0.1.0";
+
+  const [horizonProbe, rpcProbe, dbProbe, queueProbe, outboxProbe] = await Promise.all([
+    probeHorizon(),
+    probeSorobanRpc(),
+    probeDatabase(),
+    probeQueue(),
+    // Outbox lag (#772) is a deep-readiness probe: it only runs on ?deep=1.
+    options.deep ? probeOutboxLag() : Promise.resolve(undefined),
+  ]);
+
+  const dbStatus: HealthStatus = dbProbe.status;
+
+  if (!horizonProbe.ok) {
+    captureException(new Error("Horizon health probe failed"), {
+      surface: "health",
+      check: "horizon",
+    });
+  }
+
+  if (!rpcProbe.ok) {
+    captureException(new Error("Soroban RPC health probe failed"), {
+      surface: "health",
+      check: "sorobanRpc",
+    });
+  }
+
+  const horizonStatus: HealthStatus = horizonProbe.ok ? "ok" : "degraded";
+  const rpcStatus: HealthStatus = rpcProbe.ok ? "ok" : "degraded";
+
+  // CSV staleness check (only when DB is reachable)
+  let csvStatus: HealthStatus = "ok";
+  let csvSummary = { staleCount: 0, totalCount: 0, stalePercent: 0, warning: "" };
+  if (dbStatus !== "error") {
+    try {
+      const registrations = await prisma.registration.findMany({
+        where: { deletedAt: null },
+        include: { user: { select: { githubUsername: true } } },
+        orderBy: { updatedAt: "desc" },
+      });
+      const rows = registrations.map(toContributorRow);
+      const summary = buildStalenessSummary(rows);
+      csvSummary = {
+        staleCount: summary.staleCount,
+        totalCount: summary.totalCount,
+        stalePercent: summary.stalePercent,
+        warning: summary.warning,
+      };
+      if (summary.stale) csvStatus = "degraded";
+    } catch {
+      csvStatus = "degraded";
+      csvSummary.warning =
+        "Unable to determine CSV staleness. Re-check contributor data before exporting.";
+    }
+  }
+
+  // Contract sync status + lag (issue #659). A lagging or stalled sync
+  // degrades this check (and, through it, the overall status) even when the
+  // most recent run itself succeeded.
+  const lastSync = getContractSyncHealth();
+  const lag = getContractSyncLagState({ now: options.now ?? Date.now() });
+  const lagHealthStatus: HealthStatus = lag.status === "ok" ? "ok" : "degraded";
+  const contractSyncStatus: HealthStatus =
+    lastSync?.status === "error" || lagHealthStatus === "degraded"
+      ? "degraded"
+      : "ok";
+
+  // Overall status
+  let overallStatus: HealthStatus = "ok";
+  if (dbStatus === "error") {
+    overallStatus = "error";
+  } else if (
+    csvStatus === "degraded" ||
+    contractSyncStatus === "degraded" ||
+    horizonStatus === "degraded" ||
+    rpcStatus === "degraded" ||
+    queueProbe.status === "degraded" ||
+    outboxProbe?.status === "degraded"
+  ) {
+    overallStatus = "degraded";
+  }
+
+  return {
+    status: overallStatus,
+    timestamp,
+    checks: {
+      database: dbProbe,
+      queue: queueProbe,
+      horizon: { status: horizonStatus, latencyMs: horizonProbe.latencyMs },
+      sorobanRpc: { status: rpcStatus, latencyMs: rpcProbe.latencyMs },
+      csvStaleness: { status: csvStatus, ...csvSummary },
+      contractSync: {
+        status: contractSyncStatus,
+        lastRunAt: lastSync?.startedAt ?? null,
+        ...(lastSync?.errors?.length ? { lastError: lastSync.errors.join("; ") } : {}),
+        lag: {
+          status: lagHealthStatus,
+          lagStatus: lag.status,
+          reason: lag.reason,
+          sinceLastSuccessMs: lag.sinceLastSuccessMs,
+          sinceLastCursorAdvanceMs: lag.sinceLastCursorAdvanceMs,
+          thresholdMs: lag.thresholdMs,
+          stallThresholdMs: lag.stallThresholdMs,
+          cursor: lag.cursor,
+        },
+      },
+      ...(outboxProbe ? { outbox: outboxProbe } : {}),
+    },
+    version,
+  };
+}

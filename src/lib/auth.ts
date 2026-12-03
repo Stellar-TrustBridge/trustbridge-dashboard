@@ -1,237 +1,336 @@
-import { NextRequest } from "next/server";
+import "server-only";
 
-export type Role = "contributor" | "maintainer" | "admin";
+import type { NextAuthOptions } from "next-auth";
+import GitHubProvider from "next-auth/providers/github";
 
-export interface SessionUser {
-  id: string;
-  login: string;
-  role: Role;
-  orgs: string[];
+import type { AppRole } from "@/types";
+import { prisma } from "@/lib/prisma";
+import { SESSION_MAX_AGE_SECONDS } from "@/lib/session-info";
+import { decryptToken, encryptToken } from "@/lib/token-crypto";
+import { recordTokenAudit } from "@/lib/token-audit";
+import { recordAuditLog } from "@/lib/audit";
+import { generateCsrfToken } from "@/lib/csrf";
+
+async function isOrgMember(accessToken: string, org: string): Promise<boolean> {
+  try {
+    const response = await fetch("https://api.github.com/user/orgs?per_page=100", {
+      headers: {
+        Authorization: "Bearer " + accessToken,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+    });
+
+    if (!response.ok) return false;
+
+    const orgs = (await response.json()) as { login: string }[];
+    return orgs.some(
+      (entry) => entry.login.toLowerCase() === org.toLowerCase()
+    );
+  } catch {
+    return false;
+  }
 }
 
-export interface AuthResult {
-  ok: boolean;
-  user?: SessionUser;
-  error?: string;
-  status?: number;
+async function isTeamMember(
+  accessToken: string,
+  org: string,
+  teamSlug: string,
+  username: string
+): Promise<boolean> {
+  try {
+    const response = await fetch(
+      "https://api.github.com/orgs/" + encodeURIComponent(org) + "/teams/" + encodeURIComponent(teamSlug) + "/memberships/" + encodeURIComponent(username),
+      {
+        headers: {
+          Authorization: "Bearer " + accessToken,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+      }
+    );
+
+    if (!response.ok) return false;
+
+    const membership = (await response.json()) as { state?: string };
+    return membership.state === "active";
+  } catch {
+    return false;
+  }
 }
 
-const MAINTAINER_ROLES: Role[] = ["maintainer", "admin"];
+export function getAllowedMaintainerOrgs(): string[] {
+  const envOrgs = process.env.ALLOWED_MAINTAINER_ORGS || process.env.GITHUB_MAINTAINER_ORG || "";
+  return envOrgs
+    .split(",")
+    .map((o) => o.trim())
+    .filter((o) => o.length > 0);
+}
 
 /**
- * Resolve the authenticated user from the request.
- *
- * The dashboard trusts the upstream session header set by the auth proxy.
- * When the header is absent the request is treated as unauthenticated.
+ * Returns every org from ALLOWED_MAINTAINER_ORGS that the user is a member of.
+ * Used at sign-in to populate the token's `availableOrgs` list.
+ * Never throws — API errors are treated as non-membership (fail closed).
  */
-export function getSessionUser(req: NextRequest): SessionUser | null {
-  const raw = req.headers.get("x-session-user");
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Partial<SessionUser>;
-    if (!parsed || typeof parsed.id !== "string" || typeof parsed.login !== "string") {
-      return null;
+export async function resolveAvailableOrgs(
+  accessToken: string
+): Promise<string[]> {
+  const allowedOrgs = getAllowedMaintainerOrgs();
+  if (allowedOrgs.length === 0 || !accessToken) return [];
+
+  const results = await Promise.all(
+    allowedOrgs.map(async (org) => {
+      const member = await isOrgMember(accessToken, org);
+      return member ? org : null;
+    })
+  );
+
+  return results.filter((org): org is string => org !== null);
+}
+
+export function verifyTenantAccess(targetOrgId: string, currentOrgId: string): boolean {
+  if (!targetOrgId || !currentOrgId) return false;
+  return targetOrgId.toLowerCase() === currentOrgId.toLowerCase();
+}
+
+/**
+ * Resolve a user's RBAC role from GitHub team membership across allowed orgs.
+ */
+async function resolveRole(
+  accessToken: string,
+  username: string
+): Promise<AppRole | null> {
+  const allowedOrgs = getAllowedMaintainerOrgs();
+  if (allowedOrgs.length === 0 || !accessToken) return null;
+
+  let matchedOrg: string | null = null;
+  for (const org of allowedOrgs) {
+    const isMember = await isOrgMember(accessToken, org);
+    if (isMember) {
+      matchedOrg = org;
+      break;
     }
-    const role: Role =
-      parsed.role === "admin" || parsed.role === "maintainer" ? parsed.role : "contributor";
-    const orgs = Array.isArray(parsed.orgs)
-      ? parsed.orgs.filter((o): o is string => typeof o === "string")
-      : [];
-    return { id: parsed.id, login: parsed.login, role, orgs };
-  } catch {
+  }
+
+  if (!matchedOrg) return null;
+
+  const adminTeam = process.env.GITHUB_ADMIN_TEAM?.trim();
+  if (adminTeam) {
+    const isAdmin = await isTeamMember(accessToken, matchedOrg, adminTeam, username);
+    if (isAdmin) return "admin";
+  }
+
+  const operatorTeam = process.env.GITHUB_OPERATOR_TEAM?.trim();
+  if (operatorTeam) {
+    const isOperator = await isTeamMember(accessToken, matchedOrg, operatorTeam, username);
+    if (isOperator) return "operator";
+  }
+
+  return "viewer";
+}
+
+export const authOptions: NextAuthOptions = {
+  providers: [
+    GitHubProvider({
+      clientId: process.env.GITHUB_CLIENT_ID ?? "",
+      clientSecret: process.env.GITHUB_CLIENT_SECRET ?? "",
+      authorization: {
+        params: {
+          scope: "read:user user:email read:org",
+        },
+      },
+    }),
+  ],
+  session: {
+    strategy: "jwt",
+    // Stated explicitly rather than inherited, because the account panel
+    // reports this number back to the user. `SESSION_MAX_AGE_SECONDS` in
+    // `src/lib/session-info.ts` must stay in step — a test asserts it does.
+    maxAge: SESSION_MAX_AGE_SECONDS,
+  },
+  callbacks: {
+    async jwt({ token, account, profile }) {
+      if (account?.provider === "github" && profile) {
+        // next-auth's base Profile only declares sub/name/email/image; the
+        // GitHub provider also returns numeric `id` and `login`.
+        const githubProfile = profile as typeof profile & {
+          id?: string | number | null;
+          login?: string | null;
+        };
+        const githubId = githubProfile.id?.toString();
+        const githubUsername = githubProfile.login;
+
+        if (githubId && githubUsername) {
+          let encryptedAccessToken: string | null = null;
+          if (account.access_token) {
+            try {
+              encryptedAccessToken = encryptToken(account.access_token);
+            } catch (error) {
+              console.error("Failed to encrypt GitHub access token", error);
+            }
+          }
+
+          const user = await prisma.user.upsert({
+            where: { githubId },
+            create: {
+              githubId,
+              githubUsername,
+              name: profile.name ?? null,
+              email: profile.email ?? null,
+              image: profile.image ?? null,
+              accessToken: encryptedAccessToken,
+            },
+            update: {
+              githubUsername,
+              name: profile.name ?? null,
+              email: profile.email ?? null,
+              image: profile.image ?? null,
+              accessToken: encryptedAccessToken,
+            },
+          });
+
+          await recordTokenAudit(
+            user.id,
+            encryptedAccessToken
+              ? "token_encrypted_at_signin"
+              : "token_encryption_skipped",
+            Boolean(encryptedAccessToken)
+          );
+
+          token.sub = user.id;
+          token.githubUsername = githubUsername;
+
+          const maintainerOrg = process.env.GITHUB_MAINTAINER_ORG?.trim();
+          if (maintainerOrg && account.access_token) {
+            let isMaintainer = await isOrgMember(
+              account.access_token,
+              maintainerOrg
+            );
+
+            const maintainerTeam = process.env.GITHUB_MAINTAINER_TEAM?.trim();
+            if (isMaintainer && maintainerTeam) {
+              const isOnTeam = await isTeamMember(
+                account.access_token,
+                maintainerOrg,
+                maintainerTeam,
+                githubUsername
+              );
+
+              if (!isOnTeam) {
+                isMaintainer = false;
+                await recordAuditLog({
+                  action: "maintainer_access_denied_team",
+                  actorId: user.id,
+                  actorLogin: githubUsername,
+                  metadata: { team: maintainerTeam },
+                });
+              }
+            }
+
+            token.isMaintainer = isMaintainer;
+
+            // Resolve fine-grained RBAC role (best-effort; never blocks
+            // sign-in). `account.access_token` is narrowed to string by the
+            // branch condition above.
+            const role = await resolveRole(
+              account.access_token,
+              githubUsername
+            );
+            token.role = role ?? undefined;
+
+            // Audit role denial for non-org members who attempt sign-in.
+            if (!role && !isMaintainer) {
+              await recordAuditLog({
+                action: "rbac_role_denied",
+                actorId: user.id,
+                actorLogin: githubUsername,
+                metadata: { reason: "not_org_member" },
+              });
+            }
+
+            // Multi-org: populate all orgs the maintainer belongs to so the
+            // org-switcher can show them. Non-maintainers get an empty list.
+            // The active org stays the configured single org so existing
+            // maintainerOrgId behavior is unchanged.
+            if (isMaintainer) {
+              token.availableOrgs = await resolveAvailableOrgs(
+                account.access_token
+              );
+            } else {
+              token.availableOrgs = [];
+            }
+
+            // Persist the org identifier on the JWT so session refreshes do
+            // not need another GitHub API call. Falls back to "default" when
+            // no org env var is configured so downstream org-scoping helpers
+            // always receive a non-empty string.
+            token.maintainerOrgId = maintainerOrg;
+          } else {
+            // No org env configured — assign the safe default so that API
+            // routes relying on session.user.maintainerOrgId never get
+            // undefined and can always perform a deterministic org-scope check.
+            // isMaintainer is intentionally left unset here.
+            token.maintainerOrgId = "default";
+          }
+        }
+      }
+
+      return token;
+    },
+    async session({ session, token }) {
+      if (session.user) {
+        session.user.id = token.sub ?? "";
+        session.user.githubUsername = token.githubUsername;
+        session.user.isMaintainer = token.isMaintainer ?? false;
+        // Propagate the org identifier to session.user so that every server
+        // component and API route can access it from a typed field rather than
+        // reaching into the raw JWT or using an ad-hoc default string.
+        session.user.maintainerOrgId = token.maintainerOrgId ?? "default";
+        session.user.role = token.role;
+        session.user.availableOrgs = token.availableOrgs ?? [];
+        if (session.user.id) {
+          session.user.csrfToken = generateCsrfToken(session.user.id);
+        }
+      }
+      return session;
+    },
+  },
+  pages: {
+    signIn: "/",
+  },
+  secret: process.env.NEXTAUTH_SECRET,
+};
+
+export async function getSessionUserId(
+  session:
+    | { user?: { id?: string | null } | null }
+    | null
+    | undefined
+): Promise<string | null> {
+  return session?.user?.id ?? null;
+}
+
+export async function getDecryptedGithubAccessToken(
+  userId: string
+): Promise<string | null> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { accessToken: true },
+  });
+
+  if (!user?.accessToken) return null;
+
+  try {
+    const plaintext = decryptToken(user.accessToken);
+    await recordTokenAudit(userId, "token_decrypted", true);
+    return plaintext;
+  } catch (error) {
+    await recordTokenAudit(
+      userId,
+      "token_decrypt_failed",
+      false,
+      error instanceof Error ? error.message : "Unknown decrypt error"
+    );
     return null;
   }
 }
-
-/**
- * Require an authenticated session. Returns a stable error payload when the
- * caller is not signed in so route handlers can respond consistently.
- */
-export function requireUser(req: NextRequest): AuthResult {
-  const user = getSessionUser(req);
-  if (!user) {
-    return { ok: false, error: "unauthenticated", status: 401 };
-  }
-  return { ok: true, user };
-}
-
-/**
- * Whether the user holds a maintainer-level role.
- */
-export function isMaintainer(user: SessionUser | null | undefined): boolean {
-  if (!user) return false;
-  return MAINTAINER_ROLES.includes(user.role);
-}
-
-/**
- * Whether the user is a maintainer scoped to the given org.
- *
- * Maintainers are org-scoped: a maintainer of org A cannot triage disputes
- * belonging to org B. Admins are treated as global maintainers.
- */
-export function isMaintainerForOrg(
-  user: SessionUser | null | undefined,
-  org: string | null | undefined,
-): boolean {
-  if (!user) return false;
-  if (user.role === "admin") return true;
-  if (user.role !== "maintainer") return false;
-  if (!org) return false;
-  return user.orgs.includes(org);
-}
-
-/**
- * Require maintainer privileges for a dispute transition, honoring org scope.
- *
- * Contributors may only open disputes; triage/resolve/reject transitions are
- * restricted to maintainers of the dispute's org. Returns stable reason codes
- * (`unauthenticated`, `forbidden`) so callers can surface actionable errors.
- */
-export function requireMaintainer(
-  req: NextRequest,
-  org: string | null | undefined,
-): AuthResult {
-  const auth = requireUser(req);
-  if (!auth.ok) return auth;
-  if (!isMaintainerForOrg(auth.user, org)) {
-    return { ok: false, error: "forbidden", status: 403 };
-  }
-  return auth;
-}
-
-/**
- * Session fixation hardening.
- *
- * The dashboard trusts the upstream auth proxy for identity, but the session
- * identifier itself must be rotated whenever privilege context changes
- * (login, org-switch). A pre-set/fixated identifier must never survive a
- * privilege transition, otherwise an attacker who planted a session id could
- * ride the victim's authenticated session.
- *
- * These helpers are pure so they can be unit-tested without a live proxy and
- * reused by `src/lib/api-auth.ts` route handlers.
- */
-export type SessionRotationReason = "login" | "org-switch";
-
-export interface SessionRotationResult {
-  ok: boolean;
-  /** Newly minted session identifier; only present on success. */
-  sessionId?: string;
-  /** Stable reason code for failures so callers can surface actionable errors. */
-  error?: "missing-session" | "invalid-session" | "rotation-failed" | "forbidden";
-  status?: number;
-}
-
-const SESSION_ID_HEADER = "x-session-id";
-const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
-
-/**
- * Read and validate the current session identifier from the request.
- * Returns `null` when the header is absent or malformed so callers can fail
- * closed with a stable reason code.
- */
-export function getSessionId(req: NextRequest): string | null {
-  const raw = req.headers.get(SESSION_ID_HEADER);
-  if (!raw) return null;
-  if (!SESSION_ID_PATTERN.test(raw)) return null;
-  return raw;
-}
-
-/**
- * Mint a fresh session identifier. Uses the platform CSPRNG; never derived
- * from the previous identifier so a fixated value cannot be predicted.
- */
-export function mintSessionId(): string {
-  const bytes = new Uint8Array(32);
-  globalThis.crypto.getRandomValues(bytes);
-  let out = "";
-  for (const b of bytes) out += b.toString(16).padStart(2, "0");
-  return out;
-}
-
-/**
- * Rotate the session identifier for a privilege transition.
- *
- * - `login`: requires a valid pre-auth session id; the old id is invalidated
- *   by the caller persisting the new id and rejecting the old one.
- * - `org-switch`: additionally requires the user to be a member of the target
- *   org (admins are global), otherwise returns `forbidden`.
- *
- * Returns stable reason codes (`missing-session`, `invalid-session`,
- * `rotation-failed`, `forbidden`) so route handlers can respond consistently.
- */
-export function rotateSession(
-  req: NextRequest,
-  reason: SessionRotationReason,
-  targetOrg?: string | null,
-): SessionRotationResult {
-  const current = getSessionId(req);
-  if (!current) {
-    const raw = req.headers.get(SESSION_ID_HEADER);
-    return {
-      ok: false,
-      error: raw ? "invalid-session" : "missing-session",
-      status: 401,
-    };
-  }
-
-  if (reason === "org-switch") {
-    const user = getSessionUser(req);
-    if (!user) {
-      return { ok: false, error: "invalid-session", status: 401 };
-    }
-    if (!isMaintainerForOrg(user, targetOrg) && !user.orgs.includes(targetOrg ?? "")) {
-      return { ok: false, error: "forbidden", status: 403 };
-    }
-  }
-
-  let next: string;
-  try {
-    next = mintSessionId();
-  } catch {
-    return { ok: false, error: "rotation-failed", status: 500 };
-  }
-  if (!next || next === current) {
-    return { ok: false, error: "rotation-failed", status: 500 };
-  }
-  return { ok: true, sessionId: next };
-}
-
-/**
- * Redaction mode for address-history exports.
- *
- * - `self`: the caller may only see their own addresses; other parties are
- *   fully masked.
- * - `admin`: maintainers/admins may see the full history, but sensitive
- *   addresses are still masked per the documented masking policy.
- */
-export type RedactionMode = "self" | "admin";
-
-/**
- * Derive the address-history redaction mode from the authenticated role.
- *
- * Maintainers and admins get `admin` mode; everyone else (including
- * unauthenticated callers, which callers must reject before use) gets the
- * least-privileged `self` mode. This keeps the decision centralized so the
- * route handler and library stay consistent.
- */
-export function getRedactionMode(user: SessionUser | null | undefined): RedactionMode {
-  return isMaintainer(user) ? "admin" : "self";
-}
-
-/**
- * Require maintainer privileges for mutating the address-anomaly allowlist.
- *
- * The allowlist is maintainer-only. Admins are global maintainers; a
- * maintainer must be scoped to the given org (the allowlist's owning org).
- * Reuses the same org-scope rules as `requireMaintainer` so the allowlist
- * does not introduce a parallel auth subsystem. Returns stable reason codes
- * (`unauthenticated`, `forbidden`) for actionable errors.
- */
-export function requireAllowlistMaintainer(
-  req: NextRequest,
-  org: string | null | undefined,
-): AuthResult {
-  return requireMaintainer(req, org);
-}
-

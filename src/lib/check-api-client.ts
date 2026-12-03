@@ -480,3 +480,15 @@ export function describeCheckOutcome(outcome: CheckOutcome): string {
       return "Failed to check address.";
   }
 }
+
+/**
+ * Backwards-compatible name for {@link checkAddress} (used by AddressInput
+ * and its tests). Same retry/backoff and idempotency behaviour; accepts an
+ * optional AbortSignal and timeout budget.
+ */
+export function checkAddressViaApi(
+  address: string,
+  options: Parameters<typeof checkAddress>[1] = {}
+): Promise<CheckOutcome> {
+  return checkAddress(address, options);
+}

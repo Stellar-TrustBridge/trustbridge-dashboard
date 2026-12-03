@@ -408,3 +408,54 @@ export function createBatchProgressEmitter(
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// Restored from 419cd89 (dropped in a later merge; still used).
+// ---------------------------------------------------------------------------
+
+/**
+ * Calculate summary statistics for batch verification results.
+ */
+export function calculateVerificationSummary(results: VerificationCheckResult[]) {
+  const total = results.length;
+  const ready = results.filter((r) => r.status === 'ready').length;
+  const lowReserve = results.filter((r) => r.status === 'low_reserve').length;
+  const notReady = results.filter((r) => r.status === 'not_ready').length;
+  const errors = results.filter((r) => r.status === 'error').length;
+
+  return {
+    total,
+    ready,
+    lowReserve,
+    notReady,
+    errors,
+    readyPercentage: total > 0 ? Math.round((ready / total) * 100) : 0,
+    succeededPercentage: total > 0 ? Math.round(((total - errors) / total) * 100) : 0,
+  };
+}
+
+/**
+ * Filter verification results by status.
+ */
+export function filterByStatus(
+  results: VerificationCheckResult[],
+  status: VerificationCheckResult['status'],
+): VerificationCheckResult[] {
+  return results.filter((r) => r.status === status);
+}
+
+/**
+ * Sort verification results by readiness.
+ */
+export function sortByReadiness(
+  results: VerificationCheckResult[],
+): VerificationCheckResult[] {
+  const order: Record<VerificationCheckResult['status'], number> = {
+    ready: 0,
+    low_reserve: 1,
+    not_ready: 2,
+    error: 3,
+  };
+
+  return [...results].sort((a, b) => order[a.status] - order[b.status]);
+}
