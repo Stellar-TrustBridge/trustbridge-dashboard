@@ -161,3 +161,74 @@ export function composeBannerMessage(
       return "Wave roster is frozen and contract sync is degraded. Address changes are disabled and dashboard data may be stale.";
   }
 }
+
+// ---------------------------------------------------------------------------
+// Banner mutation ACL
+// ---------------------------------------------------------------------------
+
+/**
+ * Stable reason codes returned by `authorizeBannerMutation`. Documented in
+ * `docs/MAINTAINER_WORKFLOW.md`; do not rename without updating consumers.
+ */
+export type BannerMutationDenyReason =
+  | "unauthenticated"
+  | "not_maintainer"
+  | "missing_org_scope"
+  | "org_scope_mismatch"
+  | "missing_csrf"
+  | "csrf_mismatch";
+
+/** Minimal caller identity required to authorize a banner mutation. */
+export interface BannerMutationActor {
+  /** Authenticated user id, or null/undefined when unauthenticated. */
+  userId?: string | null;
+  /** Whether the caller holds the maintainer role. */
+  isMaintainer?: boolean;
+  /** Org scope the caller is acting within, if any. */
+  orgId?: string | null;
+}
+
+/** Request context for a banner mutation (org scope + CSRF token). */
+export interface BannerMutationContext {
+  /** Org scope the mutation targets. */
+  orgId?: string | null;
+  /** CSRF token presented by the caller. */
+  csrfToken?: string | null;
+  /** CSRF token expected for this session. */
+  expectedCsrfToken?: string | null;
+}
+
+export type BannerMutationAuthResult =
+  | { allowed: true }
+  | { allowed: false; reason: BannerMutationDenyReason };
+
+/**
+ * Authorize a banner mutation. Only authenticated maintainers acting within
+ * their org scope with a valid CSRF token may set banners. Pure so it can be
+ * unit-tested without I/O; callers are responsible for emitting audit records
+ * for both allowed and denied attempts.
+ */
+export function authorizeBannerMutation(
+  actor: BannerMutationActor | null | undefined,
+  context: BannerMutationContext | null | undefined
+): BannerMutationAuthResult {
+  if (!actor || !actor.userId) {
+    return { allowed: false, reason: "unauthenticated" };
+  }
+  if (!actor.isMaintainer) {
+    return { allowed: false, reason: "not_maintainer" };
+  }
+  if (!context || !context.orgId) {
+    return { allowed: false, reason: "missing_org_scope" };
+  }
+  if (!actor.orgId || actor.orgId !== context.orgId) {
+    return { allowed: false, reason: "org_scope_mismatch" };
+  }
+  if (!context.csrfToken || !context.expectedCsrfToken) {
+    return { allowed: false, reason: "missing_csrf" };
+  }
+  if (context.csrfToken !== context.expectedCsrfToken) {
+    return { allowed: false, reason: "csrf_mismatch" };
+  }
+  return { allowed: true };
+}

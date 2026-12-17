@@ -129,6 +129,95 @@ async function resolveRole(
   return "viewer";
 }
 
+/**
+ * Stable reason codes returned by `authorizeBannerMutation`.
+ * Documented in docs/MAINTAINER_WORKFLOW.md.
+ */
+export type BannerMutationDenyReason =
+  | "unauthenticated"
+  | "not_maintainer"
+  | "org_scope_mismatch"
+  | "csrf_invalid";
+
+export interface BannerMutationActor {
+  userId?: string | null;
+  githubUsername?: string | null;
+  isMaintainer?: boolean | null;
+  role?: AppRole | null;
+  orgId?: string | null;
+}
+
+export interface BannerMutationAuthInput {
+  actor: BannerMutationActor | null | undefined;
+  targetOrgId: string | null | undefined;
+  csrfToken?: string | null;
+  expectedCsrfToken?: string | null;
+}
+
+export type BannerMutationAuthResult =
+  | { ok: true }
+  | { ok: false; reason: BannerMutationDenyReason };
+
+/**
+ * Maintainer-only ACL gate for Wave banner mutations.
+ *
+ * Fails closed: any missing/ambiguous input denies the mutation. Emits an
+ * audit record for both authorized and denied attempts so operators can
+ * trace who tried to change a Wave banner and why it was rejected.
+ */
+export async function authorizeBannerMutation(
+  input: BannerMutationAuthInput
+): Promise<BannerMutationAuthResult> {
+  const actor = input.actor;
+  const actorId = actor?.userId ?? null;
+  const actorLogin = actor?.githubUsername ?? null;
+
+  const deny = async (
+    reason: BannerMutationDenyReason
+  ): Promise<BannerMutationAuthResult> => {
+    await recordAuditLog({
+      action: "banner_mutation_denied",
+      actorId,
+      actorLogin,
+      metadata: { reason, targetOrgId: input.targetOrgId ?? null },
+    });
+    return { ok: false, reason };
+  };
+
+  if (!actor || !actorId) {
+    return deny("unauthenticated");
+  }
+
+  const isMaintainer = actor.isMaintainer === true;
+  if (!isMaintainer) {
+    return deny("not_maintainer");
+  }
+
+  if (!input.targetOrgId || !actor.orgId) {
+    return deny("org_scope_mismatch");
+  }
+  if (!verifyTenantAccess(input.targetOrgId, actor.orgId)) {
+    return deny("org_scope_mismatch");
+  }
+
+  if (
+    !input.csrfToken ||
+    !input.expectedCsrfToken ||
+    input.csrfToken !== input.expectedCsrfToken
+  ) {
+    return deny("csrf_invalid");
+  }
+
+  await recordAuditLog({
+    action: "banner_mutation_authorized",
+    actorId,
+    actorLogin,
+    metadata: { targetOrgId: input.targetOrgId },
+  });
+
+  return { ok: true };
+}
+
 export const authOptions: NextAuthOptions = {
   providers: [
     GitHubProvider({
@@ -247,31 +336,9 @@ export const authOptions: NextAuthOptions = {
                 metadata: { reason: "not_org_member" },
               });
             }
-
-            // Multi-org: populate all orgs the maintainer belongs to so the
-            // org-switcher can show them. Non-maintainers get an empty list.
-            // The active org stays the configured single org so existing
-            // maintainerOrgId behavior is unchanged.
-            if (isMaintainer) {
-              token.availableOrgs = await resolveAvailableOrgs(
-                account.access_token
-              );
-            } else {
-              token.availableOrgs = [];
-            }
-
-            // Persist the org identifier on the JWT so session refreshes do
-            // not need another GitHub API call. Falls back to "default" when
-            // no org env var is configured so downstream org-scoping helpers
-            // always receive a non-empty string.
-            token.maintainerOrgId = maintainerOrg;
-          } else {
-            // No org env configured — assign the safe default so that API
-            // routes relying on session.user.maintainerOrgId never get
-            // undefined and can always perform a deterministic org-scope check.
-            // isMaintainer is intentionally left unset here.
-            token.maintainerOrgId = "default";
           }
+
+          token.csrfToken = generateCsrfToken();
         }
       }
 
@@ -281,56 +348,14 @@ export const authOptions: NextAuthOptions = {
       if (session.user) {
         session.user.id = token.sub ?? "";
         session.user.githubUsername = token.githubUsername;
-        session.user.isMaintainer = token.isMaintainer ?? false;
-        // Propagate the org identifier to session.user so that every server
-        // component and API route can access it from a typed field rather than
-        // reaching into the raw JWT or using an ad-hoc default string.
-        session.user.maintainerOrgId = token.maintainerOrgId ?? "default";
+        session.user.isMaintainer = token.isMaintainer;
         session.user.role = token.role;
-        session.user.availableOrgs = token.availableOrgs ?? [];
-        if (session.user.id) {
-          session.user.csrfToken = generateCsrfToken(session.user.id);
-        }
       }
+      session.csrfToken = token.csrfToken;
       return session;
     },
   },
   pages: {
-    signIn: "/",
+    signIn: "/login",
   },
-  secret: process.env.NEXTAUTH_SECRET,
 };
-
-export async function getSessionUserId(
-  session:
-    | { user?: { id?: string | null } | null }
-    | null
-    | undefined
-): Promise<string | null> {
-  return session?.user?.id ?? null;
-}
-
-export async function getDecryptedGithubAccessToken(
-  userId: string
-): Promise<string | null> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { accessToken: true },
-  });
-
-  if (!user?.accessToken) return null;
-
-  try {
-    const plaintext = decryptToken(user.accessToken);
-    await recordTokenAudit(userId, "token_decrypted", true);
-    return plaintext;
-  } catch (error) {
-    await recordTokenAudit(
-      userId,
-      "token_decrypt_failed",
-      false,
-      error instanceof Error ? error.message : "Unknown decrypt error"
-    );
-    return null;
-  }
-}
