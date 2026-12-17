@@ -40,6 +40,30 @@ Safety guarantees:
 - Only `contents: read` + `pull-requests: read` permissions
 - Fixtures under `security/fixtures/polinrider/` are excluded from production scans
 
+## Intentional scanner exclusions (dashboard fixtures)
+
+The scanner intentionally skips a small, reviewed set of paths so that harmless test fixtures can contain malware markers without tripping the required check. Every exclusion must be listed here and must match the exclusion list in `security/` and `.github/workflows/polinrider-security.yml`.
+
+| Path | Why it is excluded |
+| --- | --- |
+| `security/fixtures/polinrider/` | Harmless self-test fixtures that deliberately contain PolinRider markers so `scan-polinrider.sh . self-test` can prove detection. Never shipped or executed. |
+| `src/**/__fixtures__/polinrider/` | Dashboard unit-test fixtures that assert scanner/redaction behavior against known-bad samples. Test-only, never bundled. |
+| `src/**/*.polinrider.fixture.{ts,tsx,js,json}` | Inline dashboard test fixtures encoding marker strings for parser/redaction tests. Test-only, never bundled. |
+
+Exclusions are **path-scoped and test-only**. Do not exclude production source, build output, or anything under `dist/`, `public/`, or `scripts/`.
+
+### Review process for new or changed exclusions
+
+Unreviewed exclusions weaken the Wave malware gate, so adding or modifying an exclusion requires all of the following:
+
+1. **Justification** — the fixture must be test-only and must need real marker strings to exercise scanner/redaction behavior. Prefer constructing markers at runtime in tests over adding a new excluded file.
+2. **Coordinated change** — update the exclusion list in `security/` and `.github/workflows/polinrider-security.yml` in the same PR as this document, so all three stay consistent.
+3. **Security review** — a maintainer with security review responsibility must approve the PR. Self-approval is not sufficient.
+4. **Self-test still passes** — `./scripts/security/scan-polinrider.sh . self-test` must still detect the nested fixtures (exit 0 from the wrapper).
+5. **No broadening** — exclusions must stay narrow (specific directory or filename suffix). Wildcards that could match production files are rejected.
+
+If a legitimate production file matches a marker by coincidence, adjust the file or refine the scanner — do **not** add an exclusion for it.
+
 ## Important: this is NOT full CI
 
 The required GitHub ruleset only enforces **`PolinRider Security Scan`**.
@@ -106,7 +130,7 @@ Self-test **must fail the nested scan** (exit 0 from self-test wrapper means fix
 1. Open the Actions log for **PolinRider Security Scan**.
 2. Identify the `CONFIRMED:` / `::error::` lines.
 3. If a legitimate file matches a marker string by coincidence, adjust the file or open an issue to refine the scanner — do **not** disable the required check globally.
-4. Fixtures intentionally contain markers under `security/fixtures/polinrider/` and are excluded from normal scans.
+4. Fixtures intentionally contain markers under `security/fixtures/polinrider/` and are excluded from normal scans. See **Intentional scanner exclusions** above for the full reviewed list and the process for adding new ones.
 
 ## Limitations
 
