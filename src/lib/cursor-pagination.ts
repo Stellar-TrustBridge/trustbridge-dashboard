@@ -1,5 +1,11 @@
 import "server-only";
 
+import {
+  PAGINATION_DEFAULT_LIMIT,
+  PAGINATION_MAX_LIMIT,
+  PAGINATION_MIN_LIMIT,
+} from "@/lib/constants";
+
 /**
  * Cursor-based pagination configuration
  */
@@ -117,7 +123,10 @@ export function validatePaginationOptions(
   const hasCursor = raw !== undefined && raw !== null && raw !== "";
   const decodedCursor = hasCursor ? decodeCursor(raw as string) : null;
   const invalidCursor = hasCursor && decodedCursor === null;
-  const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
+  const limit = Math.min(
+    Math.max(options.limit ?? PAGINATION_DEFAULT_LIMIT, PAGINATION_MIN_LIMIT),
+    PAGINATION_MAX_LIMIT
+  );
 
   return { decodedCursor, limit, invalidCursor };
 }
