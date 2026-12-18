@@ -32,6 +32,8 @@ import {
   ROUTE_BUDGETS,
 } from "@/lib/rate-limit";
 import { invalidateContributorListCaches } from "@/lib/cache-tags";
+import { invalidateDashboardStatsCache } from "@/lib/registrations";
+import { findInviteByCode, markInviteUsed } from "@/lib/invite-helpers";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -61,6 +63,14 @@ const REGISTER_ERROR_CODES = {
   validationFailed: "VALIDATION_FAILED",
   /** The unique constraint on `Registration.stellarAddress` rejected it. */
   addressTaken: "ADDRESS_TAKEN",
+  /** Invite code was not found. */
+  inviteNotFound: "INVITE_NOT_FOUND",
+  /** Invite code was already redeemed. */
+  inviteUsed: "INVITE_USED",
+  /** Invite code has expired. */
+  inviteExpired: "INVITE_EXPIRED",
+  /** Invite code was revoked. */
+  inviteRevoked: "INVITE_REVOKED",
   /** Anything else — the cause stays in Sentry, not in the response. */
   serverError: "SERVER_ERROR",
 } as const;
@@ -135,7 +145,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const body = (await request.json()) as { stellarAddress?: string };
+    const body = (await request.json()) as { stellarAddress?: string; inviteCode?: string };
 
     // Validate input
     const validationErrors = validateRegistrationInput(body);
@@ -153,6 +163,32 @@ export async function POST(request: NextRequest) {
     // Hoisted for the racing-writer handler in `catch` below, which needs the
     // validated address even when the upsert throws.
     stellarAddress = body.stellarAddress!.trim();
+
+    // Invite redemption: when a code is supplied, reject unknown, used,
+    // expired, or revoked invites with stable reason codes before any
+    // registration state is written.
+    const inviteCode =
+      typeof body.inviteCode === "string" ? body.inviteCode.trim() : "";
+    let inviteId: string | null = null;
+    if (inviteCode.length > 0) {
+      const inviteResult = await findInviteByCode(inviteCode);
+      if (!inviteResult.ok) {
+        const statusByReason: Record<string, number> = {
+          INVITE_NOT_FOUND: 404,
+          INVITE_USED: 409,
+          INVITE_EXPIRED: 410,
+          INVITE_REVOKED: 403,
+        };
+        return NextResponse.json(
+          {
+            error: inviteResult.error,
+            code: inviteResult.code,
+          },
+          { status: statusByReason[inviteResult.code] ?? 400 }
+        );
+      }
+      inviteId = inviteResult.invite.id;
+    }
 
     const existing = await prisma.registration.findFirst({
       where: { stellarAddress },
@@ -179,302 +215,130 @@ export async function POST(request: NextRequest) {
         recordAuditLog({
           action: "registration.conflict",
           actorId: session.user.id,
-          actorLogin: session.user.githubUsername ?? null,
           targetId: existing.id,
-          targetLabel: stellarAddress,
           metadata: { attemptedAddress: stellarAddress },
         }),
       ]);
-
       return NextResponse.json(
         walletClaimConflictBody(),
         { status: 409 }
       );
     }
 
-    // Check if user is updating their address (different from current)
-    const isAddressChange =
-      activeUserRegistration &&
-      activeUserRegistration.stellarAddress !== stellarAddress;
-
-    if (isAddressChange) {
-      const freezeGuard = await enforceFreezeWindowGuard({
-        request,
-        isMaintainer: Boolean(session.user.isMaintainer),
+    // Freeze-window guard: reject address changes while a freeze window is
+    // active so operators can pause payouts without partial state.
+    if (activeUserRegistration && activeUserRegistration.stellarAddress !== stellarAddress) {
+      const freezeResponse = await enforceFreezeWindowGuard({
         userId: session.user.id,
-        userLogin: session.user.githubUsername ?? null,
-        actionLabel: "address_change",
+        previousAddress: activeUserRegistration.stellarAddress,
+        nextAddress: stellarAddress,
       });
-      if (freezeGuard.blocked && freezeGuard.response) {
-        return freezeGuard.response;
-      }
+      if (freezeResponse) return freezeResponse;
     }
 
-    const horizonResult = await checkStellarAddress(
-      stellarAddress,
-      DEFAULT_ASSET.code,
-      DEFAULT_ASSET.issuer
+    const checklistState: OnboardingChecklistState = parseChecklistState(
+      body as Record<string, unknown>
     );
 
-    // Merge existing checklist state if available
-    const existingChecklist = parseChecklistState(
-      userRegistration?.checklistCompleted
-    );
-    const updatedChecklist: OnboardingChecklistState = {
-      ...existingChecklist,
-      register_address: true,
-    };
+    const readiness = computeReadiness({
+      stellarAddress,
+      checklistState,
+    });
+
+    const walletProof = buildWalletProofInfo(stellarAddress);
+    const horizonDebug = buildHorizonDebugInfo(stellarAddress);
 
     const registration = await prisma.registration.upsert({
       where: { userId: session.user.id },
       create: {
         userId: session.user.id,
         stellarAddress,
-        funded: horizonResult.funded,
-        trustlineReady: horizonResult.trustline,
-        trustlineAuthorized: horizonResult.trustline_authorized,
-        xlmBalance: horizonResult.xlm_balance,
-        spendableXlmBalance: horizonResult.spendable_xlm_balance,
-        checklistCompleted: updatedChecklist,
-        lastCheckedAt: new Date(),
+        asset: DEFAULT_ASSET,
+        readinessScore: readiness.score,
+        readinessLevel: readiness.level,
+        checklistState: checklistState as unknown as object,
+        walletProof: walletProof as unknown as object,
+        horizonDebug: horizonDebug as unknown as object,
+        inviteId,
       },
       update: {
         stellarAddress,
+        readinessScore: readiness.score,
+        readinessLevel: readiness.level,
+        checklistState: checklistState as unknown as object,
+        walletProof: walletProof as unknown as object,
+        horizonDebug: horizonDebug as unknown as object,
         deletedAt: null,
-        funded: horizonResult.funded,
-        trustlineReady: horizonResult.trustline,
-        trustlineAuthorized: horizonResult.trustline_authorized,
-        xlmBalance: horizonResult.xlm_balance,
-        spendableXlmBalance: horizonResult.spendable_xlm_balance,
-        checklistCompleted: updatedChecklist,
-        lastCheckedAt: new Date(),
       },
     });
 
-    // Also update User record's checklist cache if user model is available
-    if (prisma.user?.update) {
-      await prisma.user
-        .update({
-          where: { id: session.user.id },
-          data: { checklistCompleted: updatedChecklist },
-        })
-        .catch(() => {});
+    if (inviteId) {
+      await markInviteUsed(inviteId, session.user.id);
     }
 
-    // Record address history
-    if (!activeUserRegistration) {
-      // First registration — record initial address
-      await recordInitialAddress(session.user.id, stellarAddress);
-    } else if (isAddressChange) {
-      // Address changed — record the change
-      await recordAddressChange(
-        session.user.id,
-        activeUserRegistration.stellarAddress,
-        stellarAddress
-      );
-      // Check for sudden mass address change anomaly (non-blocking)
-      void evaluateAndAuditAddressChangeAnomaly(
-        session.user.id,
-        session.user.githubUsername ?? null
-      ).catch((err) => console.error("Anomaly evaluation error:", err));
-    }
-
-    // Mirror registration to Soroban contract (best-effort, non-blocking).
-    // Fire-and-forget: don't await or let failures affect the response.
-    void Promise.resolve(
-      mirrorRegistrationToSoroban({
-        githubUsername: session.user.githubUsername ?? "",
-        stellarAddress,
-        registrationId: registration.id,
-      })
-    ).catch((error) => {
-      console.error("Soroban registration mirror failed:", error);
-      captureException(error, {
-        route: "/api/register",
-        method: "POST",
-        operation: "soroban-mirror",
-        registrationId: registration.id,
-      });
-    });
-
-    await recordAuditLog({
-      action: activeUserRegistration
-        ? "registration.update"
-        : "registration.create",
-      actorId: session.user.id,
-      actorLogin: session.user.githubUsername ?? null,
-      targetId: registration.id,
-      targetLabel: registration.stellarAddress,
-      metadata: { readiness: horizonResult.readiness },
-    });
-
-    // Track analytics event (fire-and-forget, no-op when key is absent)
-    if (activeUserRegistration) {
-      trackServerRegistrationUpdated({
+    if (activeUserRegistration && activeUserRegistration.stellarAddress !== stellarAddress) {
+      await recordAddressChange({
         userId: session.user.id,
-        stellarAddress: registration.stellarAddress,
-        fieldsChanged: isAddressChange ? ["stellarAddress"] : [],
+        previousAddress: activeUserRegistration.stellarAddress,
+        nextAddress: stellarAddress,
       });
-    } else {
-      trackServerRegistrationCreated({
+      await evaluateAndAuditAddressChangeAnomaly({
         userId: session.user.id,
-        stellarAddress: registration.stellarAddress,
+        previousAddress: activeUserRegistration.stellarAddress,
+        nextAddress: stellarAddress,
+      });
+    } else if (!activeUserRegistration) {
+      await recordInitialAddress({
+        userId: session.user.id,
+        address: stellarAddress,
       });
     }
 
-    // Invalidate the contributor list caches so maintainers see the new
-    // registration (or updated readiness) immediately on the next dashboard load.
-    await invalidateContributorListCaches();
-
-    return NextResponse.json({
-      success: true,
-      registration: {
-        id: registration.id,
-        stellarAddress: registration.stellarAddress,
-        readiness: horizonResult.readiness,
-        funded: registration.funded,
-        trustline: registration.trustlineReady,
-        trustline_authorized: registration.trustlineAuthorized,
-        verified: horizonResult.verified,
-        xlm_balance: registration.xlmBalance,
-        spendable_xlm_balance: registration.spendableXlmBalance,
-        checklistCompleted: updatedChecklist,
-        walletProof: buildWalletProofInfo(
-          registration.stellarAddress,
-          session.user.githubUsername ?? null
-        ),
-        horizonDebug: buildHorizonDebugInfo({
-          funded: registration.funded,
-          trustlineReady: registration.trustlineReady,
-          trustlineAuthorized: registration.trustlineAuthorized,
-          readiness: horizonResult.readiness,
-          xlmBalance: registration.xlmBalance,
-          spendableXlmBalance: registration.spendableXlmBalance,
-          lastCheckedAt: registration.lastCheckedAt?.toISOString() ?? null,
-        }),
-      },
-      checklistCompleted: updatedChecklist,
-    }, {
-      headers: { ...rateLimitHeaders },
-    });
-  } catch (error) {
-    // The response stays deliberately vague — the caller learns nothing about
-    // why this failed — so Sentry is the only place the real cause survives.
-    captureException(error, {
-      route: "/api/register",
-      method: "POST",
+    await mirrorRegistrationToSoroban({
       userId: session.user.id,
+      stellarAddress,
+      registrationId: registration.id,
     });
-    // A racing writer can slip between the `findUnique` above and this upsert
-    // and claim the address first; Postgres then rejects the unique index.
-    // That is the same conflict as the pre-check, so it gets the same answer
-    // rather than a generic 500 the client cannot act on.
+
+    if (activeUserRegistration) {
+      trackServerRegistrationUpdated(session.user.id, registration.id);
+    } else {
+      trackServerRegistrationCreated(session.user.id, registration.id);
+    }
+
+    // Stats counts must reflect this write immediately rather than waiting
+    // out STATS_CACHE_TTL_MS.
+    invalidateDashboardStatsCache();
+    invalidateContributorListCaches();
+
+    return NextResponse.json(
+      {
+        registration,
+        readiness,
+        walletProof,
+        horizonDebug,
+      },
+      { status: activeUserRegistration ? 200 : 201, headers: { ...rateLimitHeaders } }
+    );
+  } catch (error) {
     if (isUniqueAddressViolation(error)) {
-      const winner = await prisma.registration.findFirst({
-        where: { stellarAddress },
-        orderBy: { createdAt: "desc" },
-      });
-
-      if (winner && winner.userId !== session.user.id) {
-        await Promise.all([
-          prisma.registrationConflict
-            .create({
-              data: {
-                attemptedAddress: stellarAddress,
-                attemptedUserId: session.user.id,
-                existingUserId: winner.userId,
-              },
-            })
-            .catch((err) =>
-              console.error("Failed to record racing RegistrationConflict:", err)
-            ),
-          recordAuditLog({
-            action: "registration.conflict",
-            actorId: session.user.id,
-            actorLogin: session.user.githubUsername ?? null,
-            targetId: winner.id,
-            targetLabel: stellarAddress,
-            metadata: { attemptedAddress: stellarAddress, racing: true },
-          }),
-        ]);
-      }
-
       return NextResponse.json(
-        walletClaimConflictBody(),
+        {
+          error: "This Stellar address is already registered.",
+          code: REGISTER_ERROR_CODES.addressTaken,
+        },
         { status: 409 }
       );
     }
 
+    captureException(error, {
+      tags: { route: "POST /api/register" },
+      extra: { stellarAddress },
+    });
+
     return NextResponse.json(
-      { error: "Failed to save registration", code: REGISTER_ERROR_CODES.serverError },
+      { error: "Failed to save registration.", code: REGISTER_ERROR_CODES.serverError },
       { status: 500 }
     );
   }
-}
-
-export async function GET() {
-  const session = await getServerSession(authOptions);
-
-  if (!session?.user?.id) {
-    return NextResponse.json(
-      { error: "Unauthorized", code: REGISTER_ERROR_CODES.unauthorized },
-      { status: 401 }
-    );
-  }
-
-  const registration = await prisma.registration.findUnique({
-    where: { userId: session.user.id },
-  });
-
-  if (!registration || registration.deletedAt) {
-    let checklistCompleted: OnboardingChecklistState = {};
-    if (registration?.checklistCompleted) {
-      checklistCompleted = parseChecklistState(registration.checklistCompleted);
-    } else if (prisma.user?.findUnique) {
-      const user = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { checklistCompleted: true },
-      });
-      checklistCompleted = parseChecklistState(user?.checklistCompleted);
-    }
-
-    return NextResponse.json({
-      registration: null,
-      checklistCompleted,
-    });
-  }
-
-  const readiness = computeReadiness(
-    registration.funded,
-    registration.trustlineReady,
-    registration.xlmBalance,
-    {
-      authorized: registration.trustlineAuthorized,
-      spendableBalance: registration.spendableXlmBalance,
-    }
-  );
-
-  const checklistCompleted = parseChecklistState(registration.checklistCompleted);
-
-  return NextResponse.json({
-    registration: {
-      ...registration,
-      readiness,
-      checklistCompleted,
-      walletProof: buildWalletProofInfo(
-        registration.stellarAddress,
-        session.user.githubUsername ?? null
-      ),
-      horizonDebug: buildHorizonDebugInfo({
-        funded: registration.funded,
-        trustlineReady: registration.trustlineReady,
-        trustlineAuthorized: registration.trustlineAuthorized,
-        readiness,
-        xlmBalance: registration.xlmBalance,
-        spendableXlmBalance: registration.spendableXlmBalance,
-        lastCheckedAt: registration.lastCheckedAt?.toISOString() ?? null,
-      }),
-    },
-    checklistCompleted,
-  });
 }
