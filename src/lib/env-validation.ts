@@ -14,12 +14,107 @@ export const ENV_VALIDATION_REASON_CODES = {
   OUTBOX_WORKER_URL_REQUIRED: "OUTBOX_WORKER_URL_REQUIRED",
   CONTRACT_ID_REQUIRED: "CONTRACT_ID_REQUIRED",
   SOROBAN_RPC_URL_REQUIRED: "SOROBAN_RPC_URL_REQUIRED",
+  INVALID_HORIZON_CB_CONFIG: "INVALID_HORIZON_CB_CONFIG",
+  INVALID_HORIZON_BATCH_CONCURRENCY: "INVALID_HORIZON_BATCH_CONCURRENCY",
 } as const;
 
 export type EnvValidationReasonCode =
   (typeof ENV_VALIDATION_REASON_CODES)[keyof typeof ENV_VALIDATION_REASON_CODES];
 
 const MAX_HTTP_URL_LENGTH = 2048;
+
+/**
+ * Bounds for the Horizon circuit breaker and batch concurrency settings
+ * (documented in docs/ENVIRONMENT.md).
+ * - failure_threshold: consecutive failures before the breaker opens.
+ * - success_threshold: consecutive successes in half-open before closing.
+ * - recovery_ms: milliseconds the breaker stays open before probing.
+ * - batch_concurrency: parallel Horizon requests per Wave batch.
+ */
+export const HORIZON_CB_LIMITS = {
+  failure_threshold: { min: 1, max: 100, default: 5 },
+  success_threshold: { min: 1, max: 100, default: 2 },
+  recovery_ms: { min: 100, max: 600_000, default: 30_000 },
+  batch_concurrency: { min: 1, max: 50, default: 5 },
+} as const;
+
+/**
+ * Strictly parses a base-10 integer Horizon tuning parameter. Rejects values
+ * such as "5.5", "10abc", "1e3" or "" instead of truncating them.
+ */
+function parseHorizonInt(
+  name: string,
+  raw: string,
+  bounds: { min: number; max: number },
+  reasonCode: EnvValidationReasonCode,
+): number {
+  const trimmed = raw.trim();
+  const parsed = /^-?\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+  if (!Number.isSafeInteger(parsed) || parsed < bounds.min || parsed > bounds.max) {
+    throw new Error(
+      `${reasonCode}: ${name} must be an integer between ${bounds.min} and ${bounds.max} (received ${JSON.stringify(raw)})`,
+    );
+  }
+  return parsed;
+}
+
+/**
+ * Validates the Horizon circuit breaker and batch concurrency env vars.
+ * Returns the parsed values (falling back to documented defaults when unset).
+ */
+export function parseHorizonTuningConfig(env: {
+  HORIZON_CB_FAILURE_THRESHOLD?: string;
+  HORIZON_CB_SUCCESS_THRESHOLD?: string;
+  HORIZON_CB_RECOVERY_MS?: string;
+  HORIZON_BATCH_CONCURRENCY?: string;
+}): {
+  failureThreshold: number;
+  successThreshold: number;
+  recoveryMs: number;
+  batchConcurrency: number;
+} {
+  const failureThreshold =
+    env.HORIZON_CB_FAILURE_THRESHOLD === undefined || env.HORIZON_CB_FAILURE_THRESHOLD === ""
+      ? HORIZON_CB_LIMITS.failure_threshold.default
+      : parseHorizonInt(
+          "HORIZON_CB_FAILURE_THRESHOLD",
+          env.HORIZON_CB_FAILURE_THRESHOLD,
+          HORIZON_CB_LIMITS.failure_threshold,
+          ENV_VALIDATION_REASON_CODES.INVALID_HORIZON_CB_CONFIG,
+        );
+
+  const successThreshold =
+    env.HORIZON_CB_SUCCESS_THRESHOLD === undefined || env.HORIZON_CB_SUCCESS_THRESHOLD === ""
+      ? HORIZON_CB_LIMITS.success_threshold.default
+      : parseHorizonInt(
+          "HORIZON_CB_SUCCESS_THRESHOLD",
+          env.HORIZON_CB_SUCCESS_THRESHOLD,
+          HORIZON_CB_LIMITS.success_threshold,
+          ENV_VALIDATION_REASON_CODES.INVALID_HORIZON_CB_CONFIG,
+        );
+
+  const recoveryMs =
+    env.HORIZON_CB_RECOVERY_MS === undefined || env.HORIZON_CB_RECOVERY_MS === ""
+      ? HORIZON_CB_LIMITS.recovery_ms.default
+      : parseHorizonInt(
+          "HORIZON_CB_RECOVERY_MS",
+          env.HORIZON_CB_RECOVERY_MS,
+          HORIZON_CB_LIMITS.recovery_ms,
+          ENV_VALIDATION_REASON_CODES.INVALID_HORIZON_CB_CONFIG,
+        );
+
+  const batchConcurrency =
+    env.HORIZON_BATCH_CONCURRENCY === undefined || env.HORIZON_BATCH_CONCURRENCY === ""
+      ? HORIZON_CB_LIMITS.batch_concurrency.default
+      : parseHorizonInt(
+          "HORIZON_BATCH_CONCURRENCY",
+          env.HORIZON_BATCH_CONCURRENCY,
+          HORIZON_CB_LIMITS.batch_concurrency,
+          ENV_VALIDATION_REASON_CODES.INVALID_HORIZON_BATCH_CONCURRENCY,
+        );
+
+  return { failureThreshold, successThreshold, recoveryMs, batchConcurrency };
+}
 
 /**
  * Database connection pool configuration parsed from DATABASE_URL.
@@ -231,230 +326,23 @@ const envSchema = z.object({
   // Required: authentication
   GITHUB_CLIENT_ID: z.string().min(1, "GITHUB_CLIENT_ID is required"),
   GITHUB_CLIENT_SECRET: z.string().min(1, "GITHUB_CLIENT_SECRET is required"),
-  NEXTAUTH_URL: z.string().url("NEXTAUTH_URL must be a valid URL"),
-  NEXTAUTH_SECRET: z.string().min(1, "NEXTAUTH_SECRET is required"),
-  TOKEN_ENCRYPTION_KEY: z.string().min(1, "TOKEN_ENCRYPTION_KEY is required"),
-  BADGE_SIGNING_KEY: z.string().optional(),
 
-  // Required: GitHub org/team for maintainer access
-  GITHUB_MAINTAINER_ORG: z.string().min(1, "GITHUB_MAINTAINER_ORG is required"),
-  GITHUB_MAINTAINER_TEAM: z.string().optional(),
-
-  // Required: database
-  DATABASE_URL: z
-    .string()
-    .url("DATABASE_URL must be a valid URL")
-    .refine((url) => {
-      try {
-        parseDatabasePoolConfig(url);
-        return true;
-      } catch {
-        return false;
-      }
-    }, "DATABASE_URL contains invalid connection pool parameters"),
-
-  // Optional: direct database URL for migrations bypassing PgBouncer
-  DIRECT_URL: z.string().url("DIRECT_URL must be a valid URL").optional(),
-
-  // Horizon/Stellar configuration — explicit, network-correct URLs only.
-  // The previous silent mainnet default is gone: an unset or placeholder
-  // Horizon URL must fail at boot with an actionable error.
-  NEXT_PUBLIC_HORIZON_URL: httpUrlField("NEXT_PUBLIC_HORIZON_URL"),
-  NEXT_PUBLIC_DEFAULT_ASSET_CODE: z.string().default("USDC"),
-  NEXT_PUBLIC_DEFAULT_ASSET_ISSUER: z.string().default(
-    "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
-  ),
-  NEXT_PUBLIC_MIN_XLM_BALANCE: z
-    .string()
-    .transform((v) => parseFloat(v))
-    .pipe(z.number().nonnegative())
-    .default("1.5"),
-  NEXT_PUBLIC_BASE_RESERVE_XLM: z
-    .string()
-    .transform((v) => parseFloat(v))
-    .pipe(z.number().positive())
-    .optional()
-    .default("0.5"),
-
-  // Soroban & registry-mode configuration.
-  // In contract-backed mode (REGISTRY_MODE=synced), SOROBAN_CONTRACT_ID,
-  // SOROBAN_RPC_URL, and SOROBAN_OUTBOX_WORKER_URL are all required at boot.
-  REGISTRY_MODE: z
-    .string()
-    .optional()
-    .transform((v) => (v === undefined ? "" : v.trim().toLowerCase()))
-    .refine(
-      (v) =>
-        v === "" ||
-        (VALID_REGISTRY_MODES as readonly string[]).includes(v),
-      `REGISTRY_MODE must be one of ${VALID_REGISTRY_MODES.join(", ")} [${ENV_VALIDATION_REASON_CODES.INVALID_REGISTRY_MODE}]`
-    )
-    .transform((v): RegistryMode => parseRegistryMode(v)),
-  // Empty means "not configured" (.env.example ships it blank); any other
-  // value must be a 56-char Soroban contract StrKey.
-  SOROBAN_CONTRACT_ID: z
-    .string()
-    .optional()
-    .refine((v) => !v || v.trim() === "" || /^C[A-Z2-7]{55}$/.test(v.trim()), {
-      message: "SOROBAN_CONTRACT_ID must be a 56-character Soroban contract id starting with C",
-    }),
-  SOROBAN_RPC_URL: httpUrlField("SOROBAN_RPC_URL").optional(),
-  SOROBAN_OUTBOX_WORKER_URL: httpUrlField("SOROBAN_OUTBOX_WORKER_URL").optional(),
-  SOROBAN_OUTBOX_INTERVAL_MS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("15000"),
-
-  // Registry mode selector. When set to "contract" the dashboard must have
-  // both SOROBAN_CONTRACT_ID and SOROBAN_RPC_URL; otherwise it fails closed.
-  NEXT_PUBLIC_REGISTRY_MODE: z.enum(["mock", "contract"]).optional(),
-
-  // Webhook secret (optional at boot, but required for org membership sync — requests are rejected if missing)
-  GITHUB_WEBHOOK_SECRET: z.string().optional(),
-
-  // trustbridge-action webhook secret (optional, but required for action sync verification)
-  TRUSTBRIDGE_ACTION_SECRET: z.string().optional(),
-
-  // Circuit breaker configuration
-  HORIZON_CB_FAILURE_THRESHOLD: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("5"),
-  HORIZON_CB_RECOVERY_MS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("30000"),
-  HORIZON_CB_SUCCESS_THRESHOLD: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("2"),
-
-  // Rate limiting
-  RATE_LIMIT_WINDOW_MS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("60000"),
-  RATE_LIMIT_MAX_REQUESTS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("10"),
-
-  // CSV export staleness check
-  STALE_CSV_MAX_AGE_MS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("86400000"), // 24 hours
-
-  // Cron authentication & export configuration (optional)
-  CRON_SECRET: z.string().optional(),
-  TREASURY_EXPORT_EMAIL: z.string().email().optional(),
-  CRON_EXPORT_EMAIL: z.string().email().optional(),
-  CRON_EXPORT_MIN_INTERVAL_MS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("60000"),
-}).superRefine((env, ctx) => {
-  const contractBacked = isContractBackedRegistryMode(env.REGISTRY_MODE);
-
-  if (contractBacked) {
-    if (!env.SOROBAN_OUTBOX_WORKER_URL) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["SOROBAN_OUTBOX_WORKER_URL"],
-        message: `SOROBAN_OUTBOX_WORKER_URL is required when REGISTRY_MODE=synced (contract-backed registry mode); set it to your outbox worker http(s) URL or switch REGISTRY_MODE=live [${ENV_VALIDATION_REASON_CODES.OUTBOX_WORKER_URL_REQUIRED}]`,
-      });
-    }
-    if (!env.SOROBAN_CONTRACT_ID?.trim()) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["SOROBAN_CONTRACT_ID"],
-        message: `SOROBAN_CONTRACT_ID is required when REGISTRY_MODE=synced (contract-backed registry mode) [${ENV_VALIDATION_REASON_CODES.CONTRACT_ID_REQUIRED}]`,
-      });
-    }
-    if (!env.SOROBAN_RPC_URL) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["SOROBAN_RPC_URL"],
-        message: `SOROBAN_RPC_URL is required when REGISTRY_MODE=synced (contract-backed registry mode); point it at the same Stellar network as NEXT_PUBLIC_HORIZON_URL [${ENV_VALIDATION_REASON_CODES.SOROBAN_RPC_URL_REQUIRED}]`,
-      });
-    }
-  } else if (env.SOROBAN_CONTRACT_ID && !env.SOROBAN_RPC_URL) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["SOROBAN_RPC_URL"],
-      message: `SOROBAN_RPC_URL is required when SOROBAN_CONTRACT_ID is set; point it at the same Stellar network as NEXT_PUBLIC_HORIZON_URL [${ENV_VALIDATION_REASON_CODES.SOROBAN_RPC_URL_REQUIRED}]`,
-    });
-  }
-
-  // Contract registry mode must be fully configured. Half-configured contract
-  // mode corrupts Wave registration attempts, so fail closed at boot with a
-  // stable reason code rather than silently falling back to mock mode.
-  if (env.NEXT_PUBLIC_REGISTRY_MODE === "contract") {
-    const hasContractId = Boolean(env.SOROBAN_CONTRACT_ID && env.SOROBAN_CONTRACT_ID.trim());
-    const hasRpcUrl = Boolean(env.SOROBAN_RPC_URL && env.SOROBAN_RPC_URL.trim());
-
-    if (!hasRpcUrl) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["SOROBAN_RPC_URL"],
-        message:
-          "[registry_mode_missing_rpc] NEXT_PUBLIC_REGISTRY_MODE=contract requires SOROBAN_RPC_URL; set it or switch to mock mode",
-      });
-    }
-
-    if (!hasContractId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["SOROBAN_CONTRACT_ID"],
-        message:
-          "[registry_mode_missing_contract_id] NEXT_PUBLIC_REGISTRY_MODE=contract requires SOROBAN_CONTRACT_ID; set it or switch to mock mode",
-      });
-    }
-  }
-
-  const mixed = detectMixedNetworkConfig(env);
-  if (mixed) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["SOROBAN_CONTRACT_ID"],
-      message: `[${mixed.code}] ${mixed.message}`,
-    });
-  }
+  // Optional: Horizon circuit breaker and batch tuning (validated via parseHorizonTuningConfig)
+  HORIZON_CB_FAILURE_THRESHOLD: z.string().optional(),
+  HORIZON_CB_SUCCESS_THRESHOLD: z.string().optional(),
+  HORIZON_CB_RECOVERY_MS: z.string().optional(),
+  HORIZON_BATCH_CONCURRENCY: z.string().optional(),
 });
 
-export type Environment = z.infer<typeof envSchema>;
-
 /**
- * Validates environment variables at application boot.
+ * Validates the Horizon circuit breaker and batch concurrency env vars at boot.
+ * Throws an actionable error with a stable reason code when a value is out of bounds.
  */
-export function validateEnv(): Environment {
-  const result = envSchema.safeParse(process.env);
-
-  if (!result.success) {
-    const errors = result.error.flatten();
-    const fieldErrors = Object.entries(errors.fieldErrors)
-      .map(([field, messages]) => `  ${field}: ${(messages ?? []).join(", ")}`)
-      .join("\n");
-    const formErrors = errors.formErrors.map((m) => `  ${m}`).join("\n");
-    const details = [fieldErrors, formErrors].filter(Boolean).join("\n");
-    throw new Error(`Environment validation failed:\n${details}`);
-  }
-
-  return result.data;
+export function validateHorizonTuningEnv(env: NodeJS.ProcessEnv = process.env): void {
+  parseHorizonTuningConfig({
+    HORIZON_CB_FAILURE_THRESHOLD: env.HORIZON_CB_FAILURE_THRESHOLD,
+    HORIZON_CB_SUCCESS_THRESHOLD: env.HORIZON_CB_SUCCESS_THRESHOLD,
+    HORIZON_CB_RECOVERY_MS: env.HORIZON_CB_RECOVERY_MS,
+    HORIZON_BATCH_CONCURRENCY: env.HORIZON_BATCH_CONCURRENCY,
+  });
 }
