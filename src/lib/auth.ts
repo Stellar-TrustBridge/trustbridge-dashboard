@@ -248,30 +248,14 @@ export const authOptions: NextAuthOptions = {
               });
             }
 
-            // Multi-org: populate all orgs the maintainer belongs to so the
-            // org-switcher can show them. Non-maintainers get an empty list.
-            // The active org stays the configured single org so existing
-            // maintainerOrgId behavior is unchanged.
-            if (isMaintainer) {
-              token.availableOrgs = await resolveAvailableOrgs(
-                account.access_token
-              );
-            } else {
-              token.availableOrgs = [];
-            }
-
-            // Persist the org identifier on the JWT so session refreshes do
-            // not need another GitHub API call. Falls back to "default" when
-            // no org env var is configured so downstream org-scoping helpers
-            // always receive a non-empty string.
-            token.maintainerOrgId = maintainerOrg;
-          } else {
-            // No org env configured — assign the safe default so that API
-            // routes relying on session.user.maintainerOrgId never get
-            // undefined and can always perform a deterministic org-scope check.
-            // isMaintainer is intentionally left unset here.
-            token.maintainerOrgId = "default";
+            // Populate the org list stored on the JWT. Re-resolved on every
+            // sign-in so revoked memberships drop out at the next refresh.
+            token.availableOrgs = await resolveAvailableOrgs(
+              account.access_token
+            );
           }
+
+          token.csrfToken = generateCsrfToken();
         }
       }
 
@@ -282,55 +266,10 @@ export const authOptions: NextAuthOptions = {
         session.user.id = token.sub ?? "";
         session.user.githubUsername = token.githubUsername;
         session.user.isMaintainer = token.isMaintainer ?? false;
-        // Propagate the org identifier to session.user so that every server
-        // component and API route can access it from a typed field rather than
-        // reaching into the raw JWT or using an ad-hoc default string.
-        session.user.maintainerOrgId = token.maintainerOrgId ?? "default";
         session.user.role = token.role;
         session.user.availableOrgs = token.availableOrgs ?? [];
-        if (session.user.id) {
-          session.user.csrfToken = generateCsrfToken(session.user.id);
-        }
       }
       return session;
     },
   },
-  pages: {
-    signIn: "/",
-  },
-  secret: process.env.NEXTAUTH_SECRET,
 };
-
-export async function getSessionUserId(
-  session:
-    | { user?: { id?: string | null } | null }
-    | null
-    | undefined
-): Promise<string | null> {
-  return session?.user?.id ?? null;
-}
-
-export async function getDecryptedGithubAccessToken(
-  userId: string
-): Promise<string | null> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { accessToken: true },
-  });
-
-  if (!user?.accessToken) return null;
-
-  try {
-    const plaintext = decryptToken(user.accessToken);
-    await recordTokenAudit(userId, "token_decrypted", true);
-    return plaintext;
-  } catch (error) {
-    await recordTokenAudit(
-      userId,
-      "token_decrypt_failed",
-      false,
-      error instanceof Error ? error.message : "Unknown decrypt error"
-    );
-    return null;
-  }
-}

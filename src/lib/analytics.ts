@@ -290,23 +290,14 @@ class ServerPostHogAdapter implements AnalyticsAdapter {
   identify(userId: string, properties?: Record<string, unknown>): void {
     if (!userId || !userId.trim()) return;
 
-    const safe: Record<string, unknown> = {};
-    if (properties) {
-      for (const [key, value] of Object.entries(properties)) {
-        if (key === "stellarAddress" || key === "publicKey" || key === "accessToken") {
-          continue;
-        }
-        safe[key] = value;
-      }
-    }
-
-    const orgId = safe.maintainerOrgId;
+    const { maintainerOrgId, ...rest } = properties ?? {};
+    const set: Record<string, unknown> = { ...rest };
     const payload: Record<string, unknown> = {
-      ...safe,
+      $set: set,
       $lib: "trustbridge-server",
     };
-    if (typeof orgId === "string" && orgId.trim()) {
-      payload.$groups = { maintainer_org: orgId };
+    if (typeof maintainerOrgId === "string" && maintainerOrgId.trim()) {
+      payload.$groups = { maintainer_org: maintainerOrgId };
     }
 
     const body = JSON.stringify({
@@ -332,119 +323,63 @@ class ServerPostHogAdapter implements AnalyticsAdapter {
 }
 
 /**
- * Server-side analytics adapter singleton.
+ * Server-side no-op adapter (used when POSTHOG_API_KEY is unset).
  */
-function getServerAnalyticsAdapter(): AnalyticsAdapter {
-  const posthogKey = process.env.POSTHOG_API_KEY?.trim();
-  if (posthogKey) {
-    return new ServerPostHogAdapter(posthogKey, process.env.POSTHOG_HOST?.trim());
+class ServerNoOpAdapter implements AnalyticsAdapter {
+  track(): void {
+    // No-op
   }
-
-  if (process.env.NODE_ENV === "development") {
-    return new ConsoleAdapter();
+  identify(): void {
+    // No-op
   }
-
-  return new NoOpAdapter();
+  reset(): void {
+    // No-op
+  }
 }
 
-const serverAdapter = getServerAnalyticsAdapter();
+/**
+ * Server-side console adapter (development fallback).
+ */
+class ServerConsoleAdapter implements AnalyticsAdapter {
+  track(event: EventType, properties?: Record<string, unknown>): void {
+    console.log(`[Analytics:server] ${event}`, properties);
+  }
+  identify(userId: string, properties?: Record<string, unknown>): void {
+    console.log(`[Analytics:server] identify: ${userId}`, properties);
+  }
+  reset(): void {
+    console.log("[Analytics:server] reset");
+  }
+}
+
+/**
+ * Resolve the server-side adapter based on environment configuration.
+ * Exported for tests so they can exercise each branch deterministically.
+ */
+export function getServerAnalyticsAdapter(): AnalyticsAdapter {
+  const apiKey = process.env.POSTHOG_API_KEY?.trim();
+  if (apiKey) {
+    return new ServerPostHogAdapter(apiKey, process.env.POSTHOG_HOST?.trim());
+  }
+  if (process.env.NODE_ENV === "development") {
+    return new ServerConsoleAdapter();
+  }
+  return new ServerNoOpAdapter();
+}
 
 /**
  * Track a server-side analytics event.
+ *
+ * No-op when POSTHOG_API_KEY is unset. Never throws into the caller —
+ * PostHog failures (network, serialization, etc.) are swallowed.
  */
 export function trackServerEvent(
   event: EventType,
   properties?: Record<string, unknown>
 ): void {
-  serverAdapter.track(event, properties);
-}
-
-/**
- * Identify a user on the server side.
- */
-export function identifyServerUser(
-  userId: string,
-  properties?: Record<string, unknown>
-): void {
-  serverAdapter.identify(userId, properties);
-}
-
-// ---------------------------------------------------------------------------
-// Registration metrics (Prometheus)
-// ---------------------------------------------------------------------------
-
-/**
- * Bounded set of verify failure reason labels.
- *
- * Unknown, empty, oversized, or malformed reasons collapse into the
- * `unknown` bucket so Prometheus label cardinality stays bounded during
- * registration spikes.
- */
-export const VERIFY_FAIL_REASONS = [
-  "invalid_address",
-  "invalid_signature",
-  "network_error",
-  "timeout",
-  "rate_limited",
-  "duplicate",
-  "unknown",
-] as const;
-
-export type VerifyFailReason = (typeof VERIFY_FAIL_REASONS)[number];
-
-const MAX_REASON_LENGTH = 64;
-const REASON_PATTERN = /^[a-z0-9_]+$/;
-
-/**
- * Normalize a raw verify failure reason into a bounded bucket from
- * VERIFY_FAIL_REASONS. Unknown, empty, oversized, or malformed values
- * collapse into `unknown`.
- */
-export function normalizeVerifyFailReason(reason: unknown): VerifyFailReason {
-  if (typeof reason !== "string") return "unknown";
-  const trimmed = reason.trim().toLowerCase();
-  if (!trimmed || trimmed.length > MAX_REASON_LENGTH) return "unknown";
-  if (!REASON_PATTERN.test(trimmed)) return "unknown";
-  return (VERIFY_FAIL_REASONS as readonly string[]).includes(trimmed)
-    ? (trimmed as VerifyFailReason)
-    : "unknown";
-}
-
-const registrationMetrics = new Map<string, number>();
-
-function metricKey(name: string, labels: Record<string, string>): string {
-  const entries = Object.entries(labels).sort(([a], [b]) => a.localeCompare(b));
-  const labelStr = entries.map(([k, v]) => `${k}="${v}"`).join(",");
-  return labelStr ? `${name}{${labelStr}}` : name;
-}
-
-/**
- * Increment a registration metric counter.
- */
-export function incrementRegistrationMetric(
-  name: string,
-  labels: Record<string, string> = {},
-  value = 1
-): void {
-  if (!Number.isFinite(value) || value <= 0) return;
-  const key = metricKey(name, labels);
-  registrationMetrics.set(key, (registrationMetrics.get(key) ?? 0) + value);
-}
-
-/**
- * Reset all registration metrics (primarily for tests).
- */
-export function resetRegistrationMetrics(): void {
-  registrationMetrics.clear();
-}
-
-/**
- * Render registration metrics in Prometheus text exposition format.
- */
-export function renderRegistrationMetrics(): string {
-  const lines: string[] = [];
-  for (const [key, value] of registrationMetrics.entries()) {
-    lines.push(`${key} ${value}`);
+  try {
+    getServerAnalyticsAdapter().track(event, properties);
+  } catch {
+    // Analytics must never throw into the caller
   }
-  return lines.length > 0 ? `${lines.join("\n")}\n` : "";
 }

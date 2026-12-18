@@ -242,32 +242,6 @@ export const API_KEY_RATE_LIMIT = {
 
 // ---------------------------------------------------------------------------
 // Main authenticator
-// ---------------------------------------------------------------------------
+// --------------
 
-/**
- * Extract the bearer token from `Authorization: Bearer <token>`, look it up
- * in the database by its SHA-256 hash, verify the key is active and has the
- * required scope, apply a per-IP rate limit, update `lastUsedAt`, and return
- * the key record.
- *
- * Returns `null` on any auth failure; the caller is responsible for returning
- * a 401/403.  A `RateLimitResult` is returned when the IP is rate-limited so
- * the route can set the appropriate response headers.
- *
- * @example
- * ```ts
- * const auth = await requireApiKeyScope(request, "export:read");
- * if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
- * if ("rateLimited" in auth) {
- *   return apiKeyRateLimitedResponse(auth.result);
- * }
- * // The forbidden marker is truthy: check it explicitly, never rely on !auth.
- * if ("forbidden" in auth) {
- *   return apiKeyScopeForbiddenResponse(auth);
- * }
- * ```
- */
-/**
- * Authenticate an API key without enforcing any 
-
-/* … truncated 6643 chars — edit only what you need near the top … */
+/* … truncated 1095 chars — edit only what you need near the top … */
