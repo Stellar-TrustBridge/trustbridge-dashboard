@@ -21,6 +21,12 @@ export const dynamic = "force-dynamic";
  * `?deep=1`. It is NOT authz-gated: it only adds outbox backlog counts and
  * ages, and is never cached. Shallow requests keep the public, cacheable
  * contract.
+ *
+ * Caching: shallow responses are `public, max-age=30, stale-while-revalidate=60`;
+ * deep responses are `private, no-store`.
+ * CORS: public, `Access-Control-Allow-Origin: *` via `withPublicCors`.
+ * Privacy: no user-identifying fields are returned; only aggregate check
+ * statuses, timestamps, and (for deep probes) outbox backlog counts/ages.
  */
 export async function GET(request: Request) {
   const deep = new URL(request.url).searchParams.get("deep") === "1";
