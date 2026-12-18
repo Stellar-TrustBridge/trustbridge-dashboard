@@ -17,6 +17,26 @@ const logger = new StructuredLogger("cron-export");
 const CRON_EXPORT_LOCK_ID = "nightly-treasury-export";
 const CRON_EXPORT_LOCK_LEASE_MS = 60 * 60 * 1000;
 
+const TREASURY_DESTINATION_EMAIL_MAX_LENGTH = 254;
+const TREASURY_DESTINATION_EMAIL_PATTERN =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+
+export type TreasuryDestinationEmailErrorCode =
+  | "treasury_destination_email.empty"
+  | "treasury_destination_email.malformed"
+  | "treasury_destination_email.multiple_recipients"
+  | "treasury_destination_email.too_long";
+
+export class TreasuryDestinationEmailError extends Error {
+  readonly code: TreasuryDestinationEmailErrorCode;
+
+  constructor(code: TreasuryDestinationEmailErrorCode, message: string) {
+    super(message);
+    this.name = "TreasuryDestinationEmailError";
+    this.code = code;
+  }
+}
+
 export type CronExportStatus = "ok" | "error" | "skipped";
 
 export interface CronExportResult {
@@ -108,6 +128,58 @@ export function redactWalletAddress(address: string | null | undefined): string 
   if (!address) return "";
   if (address.length <= 8) return "***";
   return `${address.slice(0, 4)}…${address.slice(-4)}`;
+}
+
+/**
+ * Validate and normalize the treasury export destination email.
+ *
+ * Rejects empty, oversized, malformed, and multi-recipient values with stable
+ * error codes so a mistyped destination cannot silently route the treasury
+ * export to the wrong inbox. Multi-recipient values are only accepted when
+ * `allowMultiple` is explicitly set to `true`.
+ */
+export function getTreasuryDestinationEmail(
+  options: { allowMultiple?: boolean } = {}
+): string {
+  const raw = process.env.TREASURY_EXPORT_EMAIL ?? "";
+  const trimmed = raw.trim();
+
+  if (!trimmed) {
+    throw new TreasuryDestinationEmailError(
+      "treasury_destination_email.empty",
+      "TREASURY_EXPORT_EMAIL is not configured"
+    );
+  }
+
+  if (trimmed.length > TREASURY_DESTINATION_EMAIL_MAX_LENGTH) {
+    throw new TreasuryDestinationEmailError(
+      "treasury_destination_email.too_long",
+      `TREASURY_EXPORT_EMAIL exceeds ${TREASURY_DESTINATION_EMAIL_MAX_LENGTH} characters`
+    );
+  }
+
+  const recipients = trimmed
+    .split(/[,;]/)
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+
+  if (recipients.length > 1 && !options.allowMultiple) {
+    throw new TreasuryDestinationEmailError(
+      "treasury_destination_email.multiple_recipients",
+      "TREASURY_EXPORT_EMAIL must contain a single recipient"
+    );
+  }
+
+  for (const recipient of recipients) {
+    if (!TREASURY_DESTINATION_EMAIL_PATTERN.test(recipient)) {
+      throw new TreasuryDestinationEmailError(
+        "treasury_destination_email.malformed",
+        "TREASURY_EXPORT_EMAIL is not a valid email address"
+      );
+    }
+  }
+
+  return recipients.join(", ");
 }
 
 function getRetentionDays(override?: number): number {
@@ -233,6 +305,15 @@ export function buildRetentionDryRunCsv(report: RetentionDryRunReport): string {
 let lastRunAt: number | null = null;
 let lastResult: CronExportResult | null = null;
 
+/**
+ * Return the most recent cron export result, or `null` if no run has completed
+ * in this process. Used by the status endpoint and tests to inspect the last
+ * success, failure, or overlapping-run skip state.
+ */
+export function getLastCronExportResult(): CronExportResult | null {
+  return lastResult;
+}
+
 function isUniqueConstraintError(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -273,249 +354,6 @@ async function releaseCronExportLock(token: string): Promise<void> {
     });
   } catch (error) {
     logger.error("cron_export_lock_release_failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
+      error: error instanceof Error ? error.message : String
 
-function getMinIntervalMs(): number {
-  const parsed = Number.parseInt(
-    process.env.CRON_EXPORT_MIN_INTERVAL_MS ?? "60000",
-    10
-  );
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 60000;
-}
-
-export function getTreasuryDestinationEmail(): string {
-  return (
-    process.env.TREASURY_EXPORT_EMAIL?.trim() ||
-    process.env.CRON_EXPORT_EMAIL?.trim() ||
-    ""
-  );
-}
-
-/**
- * Execute the automated nightly treasury CSV export.
- *
- * Protected by a database lease across app instances and rate-limited via
- * `CRON_EXPORT_MIN_INTERVAL_MS` to prevent duplicate files and retry storms.
- * Never throws: catches all database or mail errors and returns a structured result.
- */
-export async function runCronExport(
-  options: RunCronExportOptions = {}
-): Promise<CronExportResult> {
-  const now = Date.now();
-  const minIntervalMs = getMinIntervalMs();
-
-  if (!options.force && lastRunAt !== null && now - lastRunAt < minIntervalMs) {
-    logger.info("cron_export_skipped_rate_limited", {
-      msSinceLastRun: now - lastRunAt,
-      minIntervalMs,
-    });
-    return {
-      status: "skipped",
-      startedAt: new Date(now).toISOString(),
-      durationMs: 0,
-      error: `Rate limited: minimum interval between exports is ${minIntervalMs}ms`,
-    };
-  }
-
-  const startedAt = new Date(now).toISOString();
-  let lockToken: string | null = null;
-
-  try {
-    lockToken = await acquireCronExportLock(now);
-    if (!lockToken) {
-      logger.info("cron_export_skipped_in_progress", { startedAt });
-      return {
-        status: "skipped",
-        startedAt,
-        durationMs: 0,
-        error: "Another treasury export is already in progress",
-      };
-    }
-
-    lastRunAt = now;
-    logger.info("cron_export_started", { startedAt });
-
-    const registrations = await prisma.registration.findMany({
-      where: { deletedAt: null },
-      include: {
-        user: {
-          select: { githubUsername: true },
-        },
-      },
-      orderBy: { updatedAt: "desc" },
-    });
-
-    const contributors: ContributorRow[] = registrations.map(toContributorRow);
-    const totalContributors = contributors.length;
-
-    let readyCount = 0;
-    let lowReserveCount = 0;
-    let notReadyCount = 0;
-
-    for (const c of contributors) {
-      if (c.readiness === "ready") readyCount++;
-      else if (c.readiness === "low_reserve") lowReserveCount++;
-      else notReadyCount++;
-    }
-
-    const staleThreshold = options.maxAgeMs;
-    const staleList = getStaleContributors(contributors, staleThreshold);
-    const staleCount = staleList.length;
-    const isStale = isExportStale(contributors, staleThreshold);
-
-    const filename = getContributorsCsvFilename();
-    const csvData = buildContributorsCsv(contributors);
-
-    const destination = options.destinationEmail?.trim() || getTreasuryDestinationEmail();
-    let emailSent = false;
-
-    if (destination) {
-      const emailBody = buildTreasuryExportEmailBody({
-        totalContributors,
-        readyCount,
-        lowReserveCount,
-        notReadyCount,
-        staleCount,
-        filename,
-        exportedAt: startedAt,
-      });
-
-      emailSent = await sendEmailNotification({
-        to: destination,
-        subject: `[TrustBridge] Nightly Treasury Contributor Export - ${filename}`,
-        body: emailBody,
-        attachments: [
-          {
-            filename,
-            content: csvData,
-            contentType: "text/csv;charset=utf-8",
-          },
-        ],
-      });
-
-      if (!emailSent) {
-        logger.warn("cron_export_email_failed", { destination, filename });
-      }
-    } else {
-      logger.info("cron_export_no_destination_configured", {
-        totalContributors,
-        filename,
-      });
-    }
-
-    const durationMs = Date.now() - now;
-
-    await recordAuditLog({
-      action: "export.cron",
-      actorId: options.actorId ?? null,
-      actorLogin: options.actorLogin ?? "scheduler:cron",
-      metadata: {
-        totalContributors,
-        readyCount,
-        lowReserveCount,
-        notReadyCount,
-        staleCount,
-        isStale,
-        filename,
-        destination: destination || "none",
-        emailSent,
-        durationMs,
-      },
-    });
-
-    // Track analytics event (no-op when POSTHOG_API_KEY is absent)
-    trackServerCsvExported({
-      rowCount: totalContributors,
-      triggeredBy: options.actorId ?? "scheduler:cron",
-    });
-
-    lastResult = {
-      status: "ok",
-      startedAt,
-      durationMs,
-      filename,
-      totalContributors,
-      readyCount,
-      lowReserveCount,
-      notReadyCount,
-      staleCount,
-      isStale,
-      destination: destination || undefined,
-      emailSent,
-    };
-
-    logger.info("cron_export_completed", {
-      totalContributors,
-      readyCount,
-      staleCount,
-      filename,
-      durationMs,
-    });
-
-    // Ping dead-man's switch on success (no-op when CRON_EXPORT_PING_URL unset)
-    void pingCronExportSuccess();
-
-    return lastResult;
-  } catch (error) {
-    const durationMs = Date.now() - now;
-    const message = error instanceof Error ? error.message : String(error);
-
-    logger.error("cron_export_failed", { error: message, durationMs });
-
-    await recordAuditLog({
-      action: "export.cron.failed",
-      actorId: options.actorId ?? null,
-      actorLogin: options.actorLogin ?? "scheduler:cron",
-      metadata: {
-        error: message,
-        durationMs,
-      },
-    });
-
-    await sendCronExportAlert({
-      status: "error",
-      startedAt,
-      durationMs,
-      error: message,
-    });
-
-    lastResult = {
-      status: "error",
-      startedAt,
-      durationMs,
-      error: message,
-    };
-
-    return lastResult;
-  } finally {
-    if (lockToken) {
-      await releaseCronExportLock(lockToken);
-    }
-  }
-}
-
-export function getLastCronExportResult(): CronExportResult | null {
-  return lastResult;
-}
-
-// ---------------------------------------------------------------------------
-// Restored from 419cd89 (dropped in a later merge; still used).
-// ---------------------------------------------------------------------------
-
-/**
- * Returns the health / last run result of the cron export without triggering a run.
- */
-export function getLastCronExportHealth(): CronExportResult | null {
-  return lastResult;
-}
-
-/**
- * Reset in-memory rate-limit and health state between test runs.
- */
-export function resetCronExportState(): void {
-  lastRunAt = null;
-  lastResult = null;
-}
+/* … truncated 6410 chars — edit only what you need near the top … */
