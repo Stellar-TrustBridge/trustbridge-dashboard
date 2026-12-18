@@ -254,6 +254,64 @@ Deployments that override any of these in their environment keep their override 
 
 ---
 
+## Asset and reserve resolution (`src/lib/constants.ts`)
+
+The four functions below are the **runtime** resolution path for asset and
+reserve configuration. Each reads its environment variable at call time, so
+tests that set `process.env` after import see the new value. The module-level
+constants (`DEFAULT_ASSET`, `MIN_XLM_BALANCE`, `BASE_RESERVE_XLM`) are
+captured once at module-load time and reflect whatever the environment was at
+startup.
+
+### `resolveAssetCode()`
+
+Reads `NEXT_PUBLIC_DEFAULT_ASSET_CODE`, trims whitespace, and uppercases the
+result. Falls back to `ACTION_DEFAULTS.assetCode` (`"USDC"`) when the variable
+is absent or empty.
+
+**Validation rules (enforced at call time):**
+- Result is always a non-empty uppercase string.
+- A lowercase input (e.g. `"usdc"`) is normalised to `"USDC"`.
+
+### `resolveAssetIssuer()`
+
+Reads `NEXT_PUBLIC_DEFAULT_ASSET_ISSUER`, trims whitespace. Falls back to
+`ACTION_DEFAULTS.assetIssuer` (Circle USDC mainnet) when absent or empty.
+
+**Validation rules:**
+- Result is trimmed but **not** uppercased — G-addresses are base32 and their
+  casing matters for StrKey checksum validation.
+- Confirm any replacement with `StrKey.isValidEd25519PublicKey` before
+  deploying; a checksum-invalid issuer causes every trustline check to fail.
+
+### `resolveMinXlmBalance()`
+
+Reads `NEXT_PUBLIC_MIN_XLM_BALANCE`, parses it with `Number()`. Falls back to
+`ACTION_DEFAULTS.minXlmReserve` (`1.5`) when the value is absent, non-numeric
+(`Number(value)` is not finite), or negative (< 0).
+
+**Validation rules (enforced at call time):**
+| Input | Resolved value |
+|-------|---------------|
+| Absent / unset | `1.5` (Action default) |
+| `"2.5"` | `2.5` |
+| `"0"` or `""` | `0` (zero minimum is a valid override) |
+| `"-1"` | `1.5` (falls back — negative is not allowed) |
+| `"not-a-number"` | `1.5` (falls back — `Number("not-a-number")` is `NaN`) |
+
+### `DEFAULT_ASSET`
+
+Module-level constant capturing `{ code: resolveAssetCode(), issuer: resolveAssetIssuer() }` at import time. Used by the `/api/check` route and the trustline URL builders as the default asset when neither `asset_code` nor `asset_issuer` is provided in the request body.
+
+### `BASE_RESERVE_XLM`
+
+Parsed from `NEXT_PUBLIC_BASE_RESERVE_XLM` at module load. Defaults to `0.5`.
+Falls back to `0.5` when the value is absent, non-numeric, or negative. Used
+by `computeSpendableXlmBalance` to calculate the minimum reserve for each
+account subentry.
+
+---
+
 ## Optional variables
 
 ### `FREEZE_WINDOW_ENABLED`
