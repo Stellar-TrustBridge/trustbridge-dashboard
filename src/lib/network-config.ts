@@ -76,6 +76,31 @@ function safeHostname(url: string): string {
 }
 
 /**
+ * Infer the network from a Horizon or Soroban RPC URL. Returns "custom" for
+ * unknown hosts (not an error) so callers can distinguish "cannot infer"
+ * from a genuine mismatch.
+ */
+export function inferNetworkFromUrl(url: string): StellarNetwork {
+  const horizon = classifyHorizonNetwork(url);
+  if (horizon !== "custom") return horizon;
+  return classifySorobanNetwork(url);
+}
+
+/**
+ * Infer the network from a Soroban contract id. Contract ids are opaque
+ * StrKey C-addresses and do not encode a network, so this returns "custom"
+ * unless the id is empty/malformed, in which case it also returns "custom"
+ * rather than throwing — callers treat "custom" as "cannot infer".
+ */
+export function inferNetworkFromContractId(contractId: string): StellarNetwork {
+  const trimmed = contractId.trim();
+  if (!trimmed) return "custom";
+  // Contract ids are C-addresses; anything else cannot be classified.
+  if (!trimmed.startsWith("C")) return "custom";
+  return "custom";
+}
+
+/**
  * Compare the *resolved* dashboard configuration against the defaults declared
  * by trustbridge-action's `action.yml` (mirrored in `ACTION_DEFAULTS`).
  *
