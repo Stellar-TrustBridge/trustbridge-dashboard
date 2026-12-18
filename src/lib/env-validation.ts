@@ -25,6 +25,12 @@ export const ENV_VALIDATION_REASON_CODES = {
   EMAIL_FROM_INVALID: "EMAIL_FROM_INVALID",
   EMAIL_MAX_ATTEMPTS_INVALID: "EMAIL_MAX_ATTEMPTS_INVALID",
   RESEND_API_KEY_REQUIRED: "RESEND_API_KEY_REQUIRED",
+  TREASURY_EXPORT_DEFAULT_PAGE_SIZE_INVALID: "TREASURY_EXPORT_DEFAULT_PAGE_SIZE_INVALID",
+  TREASURY_EXPORT_MAX_PAGE_SIZE_INVALID: "TREASURY_EXPORT_MAX_PAGE_SIZE_INVALID",
+  TREASURY_EXPORT_PAGE_SIZE_ORDER_INVALID: "TREASURY_EXPORT_PAGE_SIZE_ORDER_INVALID",
+  STALE_CSV_MAX_AGE_MS_INVALID: "STALE_CSV_MAX_AGE_MS_INVALID",
+  STATS_CACHE_TTL_MS_INVALID: "STATS_CACHE_TTL_MS_INVALID",
+  SLOW_QUERY_THRESHOLD_MS_INVALID: "SLOW_QUERY_THRESHOLD_MS_INVALID",
 } as const;
 
 export type EnvValidationReasonCode =
@@ -36,6 +42,99 @@ const MAX_PAGERDUTY_KEY_LENGTH = 256;
 const MAX_EMAIL_FROM_LENGTH = 254;
 const MAX_RESEND_API_KEY_LENGTH = 256;
 const MAX_TIMEZONE_LENGTH = 64;
+
+/**
+ * Bounds for treasury export pagination and cache/TTL env vars. Documented in
+ * docs/ENVIRONMENT.md. All values are positive integers; ceilings keep a
+ * misconfigured deployment from turning exports into multi-minute queries.
+ */
+export const TREASURY_EXPORT_ENV_BOUNDS = {
+  TREASURY_EXPORT_DEFAULT_PAGE_SIZE: { min: 1, max: 1000, default: 100 },
+  TREASURY_EXPORT_MAX_PAGE_SIZE: { min: 1, max: 1000, default: 500 },
+  STALE_CSV_MAX_AGE_MS: { min: 1, max: 86_400_000, default: 3_600_000 },
+  STATS_CACHE_TTL_MS: { min: 1, max: 86_400_000, default: 60_000 },
+  SLOW_QUERY_THRESHOLD_MS: { min: 1, max: 600_000, default: 1_000 },
+} as const;
+
+export type TreasuryExportEnvKey = keyof typeof TREASURY_EXPORT_ENV_BOUNDS;
+
+export interface TreasuryExportEnvConfig {
+  defaultPageSize: number;
+  maxPageSize: number;
+  staleCsvMaxAgeMs: number;
+  statsCacheTtlMs: number;
+  slowQueryThresholdMs: number;
+}
+
+/**
+ * Strictly parses a positive base-10 integer env var within documented bounds.
+ * Rejects empty, fractional, non-numeric, and out-of-range values instead of
+ * silently truncating them.
+ */
+function parseBoundedPositiveInt(
+  name: TreasuryExportEnvKey,
+  raw: string | undefined,
+  reasonCode: EnvValidationReasonCode,
+): number {
+  const { min, max, default: fallback } = TREASURY_EXPORT_ENV_BOUNDS[name];
+  if (raw === undefined || raw.trim() === "") {
+    return fallback;
+  }
+  const trimmed = raw.trim();
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(
+      `${reasonCode}: ${name} must be a positive integer between ${min} and ${max}`,
+    );
+  }
+  return parsed;
+}
+
+/**
+ * Parses and validates treasury export pagination and cache/TTL env vars.
+ * Enforces default <= max so a page size above the max can never be requested.
+ */
+export function parseTreasuryExportEnv(
+  env: Record<string, string | undefined> = process.env,
+): TreasuryExportEnvConfig {
+  const defaultPageSize = parseBoundedPositiveInt(
+    "TREASURY_EXPORT_DEFAULT_PAGE_SIZE",
+    env.TREASURY_EXPORT_DEFAULT_PAGE_SIZE,
+    ENV_VALIDATION_REASON_CODES.TREASURY_EXPORT_DEFAULT_PAGE_SIZE_INVALID,
+  );
+  const maxPageSize = parseBoundedPositiveInt(
+    "TREASURY_EXPORT_MAX_PAGE_SIZE",
+    env.TREASURY_EXPORT_MAX_PAGE_SIZE,
+    ENV_VALIDATION_REASON_CODES.TREASURY_EXPORT_MAX_PAGE_SIZE_INVALID,
+  );
+  if (defaultPageSize > maxPageSize) {
+    throw new Error(
+      `${ENV_VALIDATION_REASON_CODES.TREASURY_EXPORT_PAGE_SIZE_ORDER_INVALID}: TREASURY_EXPORT_DEFAULT_PAGE_SIZE (${defaultPageSize}) must be <= TREASURY_EXPORT_MAX_PAGE_SIZE (${maxPageSize})`,
+    );
+  }
+  const staleCsvMaxAgeMs = parseBoundedPositiveInt(
+    "STALE_CSV_MAX_AGE_MS",
+    env.STALE_CSV_MAX_AGE_MS,
+    ENV_VALIDATION_REASON_CODES.STALE_CSV_MAX_AGE_MS_INVALID,
+  );
+  const statsCacheTtlMs = parseBoundedPositiveInt(
+    "STATS_CACHE_TTL_MS",
+    env.STATS_CACHE_TTL_MS,
+    ENV_VALIDATION_REASON_CODES.STATS_CACHE_TTL_MS_INVALID,
+  );
+  const slowQueryThresholdMs = parseBoundedPositiveInt(
+    "SLOW_QUERY_THRESHOLD_MS",
+    env.SLOW_QUERY_THRESHOLD_MS,
+    ENV_VALIDATION_REASON_CODES.SLOW_QUERY_THRESHOLD_MS_INVALID,
+  );
+  return {
+    defaultPageSize,
+    maxPageSize,
+    staleCsvMaxAgeMs,
+    statsCacheTtlMs,
+    slowQueryThresholdMs,
+  };
+}
 
 /**
  * Supported email providers. `console` is the local/dev fallback that logs
@@ -240,101 +339,3 @@ function pagerDutyKeyField(name: string) {
       `${name} must be a valid PagerDuty routing key`
     );
 }
-
-/**
- * Strict boolean parsing for env flags such as DIGEST_SUPPRESS_EMPTY.
- * Accepts only the documented literals (case-insensitive): "true"/"false",
- * "1"/"0", "yes"/"no", "on"/"off". Empty strings are treated as unset.
- * Any other value (e.g. "maybe", "2", "tru") is rejected so a typo cannot
- * silently flip digest behavior.
- */
-export function parseStrictBooleanEnv(raw: string | undefined): boolean | undefined {
-  if (raw === undefined) return undefined;
-  const normalized = raw.trim().toLowerCase();
-  if (!normalized) return undefined;
-  if (normalized === "true" || normalized === "1" || normalized === "yes" || normalized === "on") {
-    return true;
-  }
-  if (normalized === "false" || normalized === "0" || normalized === "no" || normalized === "off") {
-    return false;
-  }
-  throw new Error(
-    `DIGEST_SUPPRESS_EMPTY must be a boolean (true/false, 1/0, yes/no, on/off); received "${raw}"`
-  );
-}
-
-/**
- * Validates an IANA timezone identifier (e.g. "UTC", "America/New_York").
- * Rejects empty, oversized, or unknown identifiers so freeze windows and SLA
- * calculations cannot silently drift by hours.
- */
-export function isValidIanaTimezone(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > MAX_TIMEZONE_LENGTH) return false;
-  try {
-    // Intl.DateTimeFormat throws RangeError for unknown timezone identifiers.
-    new Intl.DateTimeFormat("en-US", { timeZone: trimmed });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Optional DIGEST_SUPPRESS_EMPTY field. Empty strings are treated as unset.
- */
-function digestSuppressEmptyField() {
-  return z
-    .string()
-    .refine(
-      (value) => {
-        try {
-          parseStrictBooleanEnv(value);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      `DIGEST_SUPPRESS_EMPTY must be a boolean (true/false, 1/0, yes/no, on/off)`
-    );
-}
-
-/**
- * Optional DISPUTE_SLA_HOURS field. Must be a positive finite number when set.
- * Empty strings are treated as unset.
- */
-function disputeSlaHoursField() {
-  return z
-    .string()
-    .refine(
-      (value) => {
-        const trimmed = value.trim();
-        if (!trimmed) return true;
-        const parsed = Number(trimmed);
-        return Number.isFinite(parsed) && parsed > 0;
-      },
-      `DISPUTE_SLA_HOURS must be a positive number`
-    );
-}
-
-/**
- * Optional ORG_TIMEZONE field. Must be a valid IANA timezone when set.
- * Empty strings are treated as unset.
- */
-function orgTimezoneField() {
-  return z
-    .string()
-    .refine(
-      (value) => {
-        const trimmed = value.trim();
-        if (!trimmed) return true;
-        return isValidIanaTimezone(trimmed);
-      },
-      `ORG_TIMEZONE must be a valid IANA timezone identifier (e.g. UTC, America/New_York)`
-    );
-}
-
-/**
- * Va
-
-/* … truncated 5013 chars — edit only what you need near the top … */
