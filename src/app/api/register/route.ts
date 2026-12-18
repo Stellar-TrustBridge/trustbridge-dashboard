@@ -32,6 +32,7 @@ import {
   ROUTE_BUDGETS,
 } from "@/lib/rate-limit";
 import { invalidateContributorListCaches } from "@/lib/cache-tags";
+import { invalidateDashboardStatsCache } from "@/lib/registrations";
 import { findInviteByCode, markInviteUsed } from "@/lib/invite-helpers";
 
 export const runtime = "nodejs";
@@ -214,47 +215,130 @@ export async function POST(request: NextRequest) {
         recordAuditLog({
           action: "registration.conflict",
           actorId: session.user.id,
-          actorLogin: session.user.githubUsername ?? null,
           targetId: existing.id,
-          targetLabel: stellarAddress,
           metadata: { attemptedAddress: stellarAddress },
         }),
       ]);
-
       return NextResponse.json(
         walletClaimConflictBody(),
         { status: 409 }
       );
     }
 
-    // Check if user is updating their address (different from current)
-    const isAddressChange =
-      activeUserRegistration &&
-      activeUserRegistration.stellarAddress !== stellarAddress;
-
-    if (isAddressChange) {
-      const freezeGuard = await enforceFreezeWindowGuard({
-        request,
-        isMaintainer: Boolean(session.user.isMaintainer),
+    // Freeze-window guard: reject address changes while a freeze window is
+    // active so operators can pause payouts without partial state.
+    if (activeUserRegistration && activeUserRegistration.stellarAddress !== stellarAddress) {
+      const freezeResponse = await enforceFreezeWindowGuard({
         userId: session.user.id,
-        userLogin: session.user.githubUsername ?? null,
-        actionLabel: "address_change",
+        previousAddress: activeUserRegistration.stellarAddress,
+        nextAddress: stellarAddress,
       });
-      if (freezeGuard.blocked && freezeGuard.response) {
-        return freezeGuard.response;
-      }
+      if (freezeResponse) return freezeResponse;
     }
 
-    const horizonResult = await checkStellarAddress(
+    const checklistState: OnboardingChecklistState = parseChecklistState(
+      body as Record<string, unknown>
+    );
+
+    const readiness = computeReadiness({
       stellarAddress,
-      DEFAULT_ASSET.code,
-      DEFAULT_ASSET.issuer
-    );
+      checklistState,
+    });
 
-    // Merge existing checklist state if available
-    const existingChecklist = parseChecklistState(
-      userRegistration?.checklistCompleted
-    );
-    const updatedChecklist: OnboardingChecklistState
+    const walletProof = buildWalletProofInfo(stellarAddress);
+    const horizonDebug = buildHorizonDebugInfo(stellarAddress);
 
-/* … truncated 8740 chars — edit only what you need near the top … */
+    const registration = await prisma.registration.upsert({
+      where: { userId: session.user.id },
+      create: {
+        userId: session.user.id,
+        stellarAddress,
+        asset: DEFAULT_ASSET,
+        readinessScore: readiness.score,
+        readinessLevel: readiness.level,
+        checklistState: checklistState as unknown as object,
+        walletProof: walletProof as unknown as object,
+        horizonDebug: horizonDebug as unknown as object,
+        inviteId,
+      },
+      update: {
+        stellarAddress,
+        readinessScore: readiness.score,
+        readinessLevel: readiness.level,
+        checklistState: checklistState as unknown as object,
+        walletProof: walletProof as unknown as object,
+        horizonDebug: horizonDebug as unknown as object,
+        deletedAt: null,
+      },
+    });
+
+    if (inviteId) {
+      await markInviteUsed(inviteId, session.user.id);
+    }
+
+    if (activeUserRegistration && activeUserRegistration.stellarAddress !== stellarAddress) {
+      await recordAddressChange({
+        userId: session.user.id,
+        previousAddress: activeUserRegistration.stellarAddress,
+        nextAddress: stellarAddress,
+      });
+      await evaluateAndAuditAddressChangeAnomaly({
+        userId: session.user.id,
+        previousAddress: activeUserRegistration.stellarAddress,
+        nextAddress: stellarAddress,
+      });
+    } else if (!activeUserRegistration) {
+      await recordInitialAddress({
+        userId: session.user.id,
+        address: stellarAddress,
+      });
+    }
+
+    await mirrorRegistrationToSoroban({
+      userId: session.user.id,
+      stellarAddress,
+      registrationId: registration.id,
+    });
+
+    if (activeUserRegistration) {
+      trackServerRegistrationUpdated(session.user.id, registration.id);
+    } else {
+      trackServerRegistrationCreated(session.user.id, registration.id);
+    }
+
+    // Stats counts must reflect this write immediately rather than waiting
+    // out STATS_CACHE_TTL_MS.
+    invalidateDashboardStatsCache();
+    invalidateContributorListCaches();
+
+    return NextResponse.json(
+      {
+        registration,
+        readiness,
+        walletProof,
+        horizonDebug,
+      },
+      { status: activeUserRegistration ? 200 : 201, headers: { ...rateLimitHeaders } }
+    );
+  } catch (error) {
+    if (isUniqueAddressViolation(error)) {
+      return NextResponse.json(
+        {
+          error: "This Stellar address is already registered.",
+          code: REGISTER_ERROR_CODES.addressTaken,
+        },
+        { status: 409 }
+      );
+    }
+
+    captureException(error, {
+      tags: { route: "POST /api/register" },
+      extra: { stellarAddress },
+    });
+
+    return NextResponse.json(
+      { error: "Failed to save registration.", code: REGISTER_ERROR_CODES.serverError },
+      { status: 500 }
+    );
+  }
+}
