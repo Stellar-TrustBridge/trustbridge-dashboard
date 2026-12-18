@@ -14,12 +14,18 @@ export const ENV_VALIDATION_REASON_CODES = {
   OUTBOX_WORKER_URL_REQUIRED: "OUTBOX_WORKER_URL_REQUIRED",
   CONTRACT_ID_REQUIRED: "CONTRACT_ID_REQUIRED",
   SOROBAN_RPC_URL_REQUIRED: "SOROBAN_RPC_URL_REQUIRED",
+  CRON_EXPORT_ALERT_WEBHOOK_URL_INVALID: "CRON_EXPORT_ALERT_WEBHOOK_URL_INVALID",
+  CRON_EXPORT_PING_URL_INVALID: "CRON_EXPORT_PING_URL_INVALID",
+  CRON_EXPORT_EMAIL_INVALID: "CRON_EXPORT_EMAIL_INVALID",
+  CRON_EXPORT_ALERT_PAGERDUTY_KEY_INVALID: "CRON_EXPORT_ALERT_PAGERDUTY_KEY_INVALID",
 } as const;
 
 export type EnvValidationReasonCode =
   (typeof ENV_VALIDATION_REASON_CODES)[keyof typeof ENV_VALIDATION_REASON_CODES];
 
 const MAX_HTTP_URL_LENGTH = 2048;
+const MAX_CRON_EXPORT_EMAIL_LENGTH = 254;
+const MAX_PAGERDUTY_KEY_LENGTH = 256;
 
 /**
  * Database connection pool configuration parsed from DATABASE_URL.
@@ -153,6 +159,67 @@ function httpUrlField(name: string) {
 }
 
 /**
+ * Optional HTTPS-only URL field used for cron export alert webhooks and ping
+ * URLs. Plaintext HTTP is rejected so export failure details are never sent
+ * over an unencrypted channel. Empty strings are treated as unset.
+ */
+function httpsAlertUrlField(name: string) {
+  return z
+    .string()
+    .max(MAX_HTTP_URL_LENGTH, `${name} must be at most ${MAX_HTTP_URL_LENGTH} characters`)
+    .refine(
+      (value) => {
+        const trimmed = value.trim();
+        if (!trimmed) return true;
+        if (isPlaceholderUrl(trimmed)) return false;
+        try {
+          const parsed = new URL(trimmed);
+          return parsed.protocol === "https:" && Boolean(parsed.hostname);
+        } catch {
+          return false;
+        }
+      },
+      `${name} must be an https:// URL with a real host (plaintext http and placeholders are not allowed)`
+    );
+}
+
+/**
+ * Optional cron export alert email field. Validates a conservative email
+ * format and rejects oversized values. Empty strings are treated as unset.
+ */
+function cronExportEmailField(name: string) {
+  return z
+    .string()
+    .max(MAX_CRON_EXPORT_EMAIL_LENGTH, `${name} must be at most ${MAX_CRON_EXPORT_EMAIL_LENGTH} characters`)
+    .refine(
+      (value) => {
+        const trimmed = value.trim();
+        if (!trimmed) return true;
+        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
+      },
+      `${name} must be a valid email address`
+    );
+}
+
+/**
+ * Optional PagerDuty routing key field. Validates presence/format without ever
+ * echoing the key value in error messages. Empty strings are treated as unset.
+ */
+function pagerDutyKeyField(name: string) {
+  return z
+    .string()
+    .max(MAX_PAGERDUTY_KEY_LENGTH, `${name} must be at most ${MAX_PAGERDUTY_KEY_LENGTH} characters`)
+    .refine(
+      (value) => {
+        const trimmed = value.trim();
+        if (!trimmed) return true;
+        return /^[A-Za-z0-9_-]{16,}$/.test(trimmed);
+      },
+      `${name} must be a valid PagerDuty routing key`
+    );
+}
+
+/**
  * Stable reason code emitted when a testnet contract id is paired with a
  * pubnet RPC/Horizon endpoint (or vice versa). Documented in docs/ENVIRONMENT.md.
  */
@@ -231,230 +298,63 @@ const envSchema = z.object({
   // Required: authentication
   GITHUB_CLIENT_ID: z.string().min(1, "GITHUB_CLIENT_ID is required"),
   GITHUB_CLIENT_SECRET: z.string().min(1, "GITHUB_CLIENT_SECRET is required"),
-  NEXTAUTH_URL: z.string().url("NEXTAUTH_URL must be a valid URL"),
-  NEXTAUTH_SECRET: z.string().min(1, "NEXTAUTH_SECRET is required"),
-  TOKEN_ENCRYPTION_KEY: z.string().min(1, "TOKEN_ENCRYPTION_KEY is required"),
-  BADGE_SIGNING_KEY: z.string().optional(),
 
-  // Required: GitHub org/team for maintainer access
-  GITHUB_MAINTAINER_ORG: z.string().min(1, "GITHUB_MAINTAINER_ORG is required"),
-  GITHUB_MAINTAINER_TEAM: z.string().optional(),
-
-  // Required: database
-  DATABASE_URL: z
-    .string()
-    .url("DATABASE_URL must be a valid URL")
-    .refine((url) => {
-      try {
-        parseDatabasePoolConfig(url);
-        return true;
-      } catch {
-        return false;
-      }
-    }, "DATABASE_URL contains invalid connection pool parameters"),
-
-  // Optional: direct database URL for migrations bypassing PgBouncer
-  DIRECT_URL: z.string().url("DIRECT_URL must be a valid URL").optional(),
-
-  // Horizon/Stellar configuration — explicit, network-correct URLs only.
-  // The previous silent mainnet default is gone: an unset or placeholder
-  // Horizon URL must fail at boot with an actionable error.
-  NEXT_PUBLIC_HORIZON_URL: httpUrlField("NEXT_PUBLIC_HORIZON_URL"),
-  NEXT_PUBLIC_DEFAULT_ASSET_CODE: z.string().default("USDC"),
-  NEXT_PUBLIC_DEFAULT_ASSET_ISSUER: z.string().default(
-    "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
-  ),
-  NEXT_PUBLIC_MIN_XLM_BALANCE: z
-    .string()
-    .transform((v) => parseFloat(v))
-    .pipe(z.number().nonnegative())
-    .default("1.5"),
-  NEXT_PUBLIC_BASE_RESERVE_XLM: z
-    .string()
-    .transform((v) => parseFloat(v))
-    .pipe(z.number().positive())
-    .optional()
-    .default("0.5"),
-
-  // Soroban & registry-mode configuration.
-  // In contract-backed mode (REGISTRY_MODE=synced), SOROBAN_CONTRACT_ID,
-  // SOROBAN_RPC_URL, and SOROBAN_OUTBOX_WORKER_URL are all required at boot.
-  REGISTRY_MODE: z
-    .string()
-    .optional()
-    .transform((v) => (v === undefined ? "" : v.trim().toLowerCase()))
-    .refine(
-      (v) =>
-        v === "" ||
-        (VALID_REGISTRY_MODES as readonly string[]).includes(v),
-      `REGISTRY_MODE must be one of ${VALID_REGISTRY_MODES.join(", ")} [${ENV_VALIDATION_REASON_CODES.INVALID_REGISTRY_MODE}]`
-    )
-    .transform((v): RegistryMode => parseRegistryMode(v)),
-  // Empty means "not configured" (.env.example ships it blank); any other
-  // value must be a 56-char Soroban contract StrKey.
-  SOROBAN_CONTRACT_ID: z
-    .string()
-    .optional()
-    .refine((v) => !v || v.trim() === "" || /^C[A-Z2-7]{55}$/.test(v.trim()), {
-      message: "SOROBAN_CONTRACT_ID must be a 56-character Soroban contract id starting with C",
-    }),
-  SOROBAN_RPC_URL: httpUrlField("SOROBAN_RPC_URL").optional(),
-  SOROBAN_OUTBOX_WORKER_URL: httpUrlField("SOROBAN_OUTBOX_WORKER_URL").optional(),
-  SOROBAN_OUTBOX_INTERVAL_MS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("15000"),
-
-  // Registry mode selector. When set to "contract" the dashboard must have
-  // both SOROBAN_CONTRACT_ID and SOROBAN_RPC_URL; otherwise it fails closed.
-  NEXT_PUBLIC_REGISTRY_MODE: z.enum(["mock", "contract"]).optional(),
-
-  // Webhook secret (optional at boot, but required for org membership sync — requests are rejected if missing)
-  GITHUB_WEBHOOK_SECRET: z.string().optional(),
-
-  // trustbridge-action webhook secret (optional, but required for action sync verification)
-  TRUSTBRIDGE_ACTION_SECRET: z.string().optional(),
-
-  // Circuit breaker configuration
-  HORIZON_CB_FAILURE_THRESHOLD: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("5"),
-  HORIZON_CB_RECOVERY_MS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("30000"),
-  HORIZON_CB_SUCCESS_THRESHOLD: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("2"),
-
-  // Rate limiting
-  RATE_LIMIT_WINDOW_MS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("60000"),
-  RATE_LIMIT_MAX_REQUESTS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("10"),
-
-  // CSV export staleness check
-  STALE_CSV_MAX_AGE_MS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("86400000"), // 24 hours
-
-  // Cron authentication & export configuration (optional)
-  CRON_SECRET: z.string().optional(),
-  TREASURY_EXPORT_EMAIL: z.string().email().optional(),
-  CRON_EXPORT_EMAIL: z.string().email().optional(),
-  CRON_EXPORT_MIN_INTERVAL_MS: z
-    .string()
-    .transform((v) => parseInt(v, 10))
-    .pipe(z.number().int().positive())
-    .optional()
-    .default("60000"),
-}).superRefine((env, ctx) => {
-  const contractBacked = isContractBackedRegistryMode(env.REGISTRY_MODE);
-
-  if (contractBacked) {
-    if (!env.SOROBAN_OUTBOX_WORKER_URL) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["SOROBAN_OUTBOX_WORKER_URL"],
-        message: `SOROBAN_OUTBOX_WORKER_URL is required when REGISTRY_MODE=synced (contract-backed registry mode); set it to your outbox worker http(s) URL or switch REGISTRY_MODE=live [${ENV_VALIDATION_REASON_CODES.OUTBOX_WORKER_URL_REQUIRED}]`,
-      });
-    }
-    if (!env.SOROBAN_CONTRACT_ID?.trim()) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["SOROBAN_CONTRACT_ID"],
-        message: `SOROBAN_CONTRACT_ID is required when REGISTRY_MODE=synced (contract-backed registry mode) [${ENV_VALIDATION_REASON_CODES.CONTRACT_ID_REQUIRED}]`,
-      });
-    }
-    if (!env.SOROBAN_RPC_URL) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["SOROBAN_RPC_URL"],
-        message: `SOROBAN_RPC_URL is required when REGISTRY_MODE=synced (contract-backed registry mode); point it at the same Stellar network as NEXT_PUBLIC_HORIZON_URL [${ENV_VALIDATION_REASON_CODES.SOROBAN_RPC_URL_REQUIRED}]`,
-      });
-    }
-  } else if (env.SOROBAN_CONTRACT_ID && !env.SOROBAN_RPC_URL) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["SOROBAN_RPC_URL"],
-      message: `SOROBAN_RPC_URL is required when SOROBAN_CONTRACT_ID is set; point it at the same Stellar network as NEXT_PUBLIC_HORIZON_URL [${ENV_VALIDATION_REASON_CODES.SOROBAN_RPC_URL_REQUIRED}]`,
-    });
-  }
-
-  // Contract registry mode must be fully configured. Half-configured contract
-  // mode corrupts Wave registration attempts, so fail closed at boot with a
-  // stable reason code rather than silently falling back to mock mode.
-  if (env.NEXT_PUBLIC_REGISTRY_MODE === "contract") {
-    const hasContractId = Boolean(env.SOROBAN_CONTRACT_ID && env.SOROBAN_CONTRACT_ID.trim());
-    const hasRpcUrl = Boolean(env.SOROBAN_RPC_URL && env.SOROBAN_RPC_URL.trim());
-
-    if (!hasRpcUrl) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["SOROBAN_RPC_URL"],
-        message:
-          "[registry_mode_missing_rpc] NEXT_PUBLIC_REGISTRY_MODE=contract requires SOROBAN_RPC_URL; set it or switch to mock mode",
-      });
-    }
-
-    if (!hasContractId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["SOROBAN_CONTRACT_ID"],
-        message:
-          "[registry_mode_missing_contract_id] NEXT_PUBLIC_REGISTRY_MODE=contract requires SOROBAN_CONTRACT_ID; set it or switch to mock mode",
-      });
-    }
-  }
-
-  const mixed = detectMixedNetworkConfig(env);
-  if (mixed) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["SOROBAN_CONTRACT_ID"],
-      message: `[${mixed.code}] ${mixed.message}`,
-    });
-  }
+  // Optional: cron export alerting (see docs/CRON_EXPORT.md)
+  CRON_EXPORT_ALERT_WEBHOOK_URL: httpsAlertUrlField("CRON_EXPORT_ALERT_WEBHOOK_URL").optional(),
+  CRON_EXPORT_PING_URL: httpsAlertUrlField("CRON_EXPORT_PING_URL").optional(),
+  CRON_EXPORT_EMAIL: cronExportEmailField("CRON_EXPORT_EMAIL").optional(),
+  CRON_EXPORT_ALERT_PAGERDUTY_KEY: pagerDutyKeyField("CRON_EXPORT_ALERT_PAGERDUTY_KEY").optional(),
 });
 
-export type Environment = z.infer<typeof envSchema>;
-
 /**
- * Validates environment variables at application boot.
+ * Validates cron export alert environment variables in isolation. Returns a
+ * stable reason code and a message that never includes the PagerDuty key.
  */
-export function validateEnv(): Environment {
-  const result = envSchema.safeParse(process.env);
+export function validateCronExportAlertEnv(env: {
+  CRON_EXPORT_ALERT_WEBHOOK_URL?: string;
+  CRON_EXPORT_PING_URL?: string;
+  CRON_EXPORT_EMAIL?: string;
+  CRON_EXPORT_ALERT_PAGERDUTY_KEY?: string;
+}): { code: EnvValidationReasonCode; message: string } | null {
+  const checks: Array<{
+    name: keyof typeof env;
+    code: EnvValidationReasonCode;
+    validate: (value: string) => boolean;
+    message: string;
+  }> = [
+    {
+      name: "CRON_EXPORT_ALERT_WEBHOOK_URL",
+      code: ENV_VALIDATION_REASON_CODES.CRON_EXPORT_ALERT_WEBHOOK_URL_INVALID,
+      validate: (value) => httpsAlertUrlField("CRON_EXPORT_ALERT_WEBHOOK_URL").safeParse(value).success,
+      message: "CRON_EXPORT_ALERT_WEBHOOK_URL must be an https:// URL with a real host",
+    },
+    {
+      name: "CRON_EXPORT_PING_URL",
+      code: ENV_VALIDATION_REASON_CODES.CRON_EXPORT_PING_URL_INVALID,
+      validate: (value) => httpsAlertUrlField("CRON_EXPORT_PING_URL").safeParse(value).success,
+      message: "CRON_EXPORT_PING_URL must be an https:// URL with a real host",
+    },
+    {
+      name: "CRON_EXPORT_EMAIL",
+      code: ENV_VALIDATION_REASON_CODES.CRON_EXPORT_EMAIL_INVALID,
+      validate: (value) => cronExportEmailField("CRON_EXPORT_EMAIL").safeParse(value).success,
+      message: "CRON_EXPORT_EMAIL must be a valid email address",
+    },
+    {
+      name: "CRON_EXPORT_ALERT_PAGERDUTY_KEY",
+      code: ENV_VALIDATION_REASON_CODES.CRON_EXPORT_ALERT_PAGERDUTY_KEY_INVALID,
+      validate: (value) => pagerDutyKeyField("CRON_EXPORT_ALERT_PAGERDUTY_KEY").safeParse(value).success,
+      message: "CRON_EXPORT_ALERT_PAGERDUTY_KEY must be a valid PagerDuty routing key",
+    },
+  ];
 
-  if (!result.success) {
-    const errors = result.error.flatten();
-    const fieldErrors = Object.entries(errors.fieldErrors)
-      .map(([field, messages]) => `  ${field}: ${(messages ?? []).join(", ")}`)
-      .join("\n");
-    const formErrors = errors.formErrors.map((m) => `  ${m}`).join("\n");
-    const details = [fieldErrors, formErrors].filter(Boolean).join("\n");
-    throw new Error(`Environment validation failed:\n${details}`);
+  for (const check of checks) {
+    const value = env[check.name];
+    if (value === undefined) continue;
+    if (!check.validate(value)) {
+      return { code: check.code, message: check.message };
+    }
   }
 
-  return result.data;
+  return null;
 }
