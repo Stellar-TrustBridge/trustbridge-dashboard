@@ -104,6 +104,74 @@ function isScrapeTokenConfigured(): boolean {
   return raw.split(",").some((t) => t.trim().length > 0);
 }
 
+/**
+ * Parse a numeric env var. Returns null when unset, empty, or malformed so
+ * callers can emit a stable sentinel (0) instead of NaN in the exposition.
+ */
+function parseNumericEnv(raw: string | undefined): number | null {
+  if (raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return null;
+  return parsed;
+}
+
+/**
+ * Build the trustbridge_config_* gauges queried by
+ * docs/grafana/trustbridge-overview.json. Only non-secret configuration
+ * values are exposed; secrets, tokens, and addresses are never emitted.
+ * Missing or malformed values are reported as 0 so panels render a value
+ * rather than silently disappearing.
+ */
+function buildConfigMetrics(): PrometheusMetric[] {
+  const failureThreshold = parseNumericEnv(process.env.HORIZON_CIRCUIT_BREAKER_FAILURE_THRESHOLD);
+  const recoveryMs = parseNumericEnv(process.env.HORIZON_CIRCUIT_BREAKER_RECOVERY_MS);
+  const rateLimitMax = parseNumericEnv(process.env.RATE_LIMIT_MAX_REQUESTS);
+  const rateLimitWindow = parseNumericEnv(process.env.RATE_LIMIT_WINDOW_MS);
+  const staleCsvMaxAge = parseNumericEnv(process.env.STALE_CSV_MAX_AGE_MS);
+  const sorobanContractConfigured = process.env.SOROBAN_CONTRACT_ID?.trim() ? 1 : 0;
+
+  return [
+    {
+      name: "trustbridge_config_circuit_breaker_failure_threshold",
+      help: "Configured Horizon circuit breaker failure threshold (0 when unset or malformed)",
+      type: "gauge",
+      samples: [{ value: failureThreshold ?? 0 }],
+    },
+    {
+      name: "trustbridge_config_circuit_breaker_recovery_ms",
+      help: "Configured Horizon circuit breaker recovery window in milliseconds (0 when unset or malformed)",
+      type: "gauge",
+      samples: [{ value: recoveryMs ?? 0 }],
+    },
+    {
+      name: "trustbridge_config_rate_limit_max_requests",
+      help: "Configured rate limit max requests per window (0 when unset or malformed)",
+      type: "gauge",
+      samples: [{ value: rateLimitMax ?? 0 }],
+    },
+    {
+      name: "trustbridge_config_rate_limit_window_ms",
+      help: "Configured rate limit window in milliseconds (0 when unset or malformed)",
+      type: "gauge",
+      samples: [{ value: rateLimitWindow ?? 0 }],
+    },
+    {
+      name: "trustbridge_config_soroban_contract_configured",
+      help: "Whether a Soroban contract ID is configured: 1=yes 0=no",
+      type: "gauge",
+      samples: [{ value: sorobanContractConfigured }],
+    },
+    {
+      name: "trustbridge_config_stale_csv_max_age_ms",
+      help: "Configured stale CSV export max age in milliseconds (0 when unset or malformed)",
+      type: "gauge",
+      samples: [{ value: staleCsvMaxAge ?? 0 }],
+    },
+  ];
+}
+
 export async function GET(request: NextRequest) {
   const bearerToken = getBearerToken(request);
   const allowlisted = isScraperAllowlisted(bearerToken);
@@ -216,127 +284,43 @@ export async function GET(request: NextRequest) {
       type: "counter",
       samples: [{ value: rateLimit.totalBlocked }],
     },
+    ...buildConfigMetrics(),
     {
       name: "trustbridge_stale_contributors_total",
-      help: "Count of contributors whose last Horizon check is older than the configured staleness threshold (default 24h), or who have never been checked",
+      help: "Count of contributors whose export is stale",
       type: "gauge",
       samples: [{ value: staleness.staleCount }],
     },
     {
-      name: "trustbridge_stale_contributors_ratio",
-      help: "Ratio of stale contributors to total registered (0 to 1). Alert above 0.1 for warning, 0.5 for critical.",
+      name: "trustbridge_contract_sync_lag_seconds",
+      help: "Seconds since the last successful contract sync, or 0 if never synced",
       type: "gauge",
-      samples: [
-        {
-          value:
-            staleness.totalCount > 0
-              ? Math.round((staleness.staleCount / staleness.totalCount) * 10000) / 10000
-              : 0,
-        },
-      ],
+      samples: [{ value: contractLag.lagSeconds }],
     },
     {
-      name: "trustbridge_data_is_stale",
-      help: "Boolean gauge — 1 when any contributor data is stale (see stale_contributors_total threshold), 0 when everything is within the freshness window.",
-      type: "gauge",
-      samples: [{ value: staleness.stale ? 1 : 0 }],
-    },
-    {
-      name: "trustbridge_process_local_info",
-      help: "Constant 1 gauge — indicates these metrics are process-local and NOT sharded/aggregated until Redis is deployed",
-      type: "gauge",
-      samples: [{ labels: { scope: "process" }, value: 1 }],
-    },
-  ];
-
-  // Contract sync lag (issue #659). -1 seconds means "no observation yet".
-  const lagStatusValue =
-    contractLag.status === "ok" ? 0 : contractLag.status === "lagging" ? 1 : 2;
-  const lagMetrics: PrometheusMetric[] = [
-    {
-      name: "trustbridge_contract_sync_lag_status",
-      help: "Contract sync lag status: 0=ok 1=lagging 2=stalled (see reason label semantics in docs/ARCHITECTURE.md)",
-      type: "gauge",
-      samples: [
-        { labels: { reason: contractLag.reason }, value: lagStatusValue },
-      ],
-    },
-    {
-      name: "trustbridge_contract_sync_since_last_success_seconds",
-      help: "Seconds since the last fully successful contract sync, or -1 if none in this process",
-      type: "gauge",
-      samples: [
-        {
-          value:
-            contractLag.sinceLastSuccessMs === null
-              ? -1
-              : Math.round(contractLag.sinceLastSuccessMs / 1000),
-        },
-      ],
-    },
-    {
-      name: "trustbridge_contract_sync_since_last_cursor_advance_seconds",
-      help: "Seconds since the observed Soroban RPC cursor last advanced, or -1 if none observed",
-      type: "gauge",
-      samples: [
-        {
-          value:
-            contractLag.sinceLastCursorAdvanceMs === null
-              ? -1
-              : Math.round(contractLag.sinceLastCursorAdvanceMs / 1000),
-        },
-      ],
-    },
-    {
-      name: "trustbridge_contract_sync_lag_threshold_seconds",
-      help: "Configured contract sync lag threshold in seconds (CONTRACT_SYNC_LAG_THRESHOLD_MS)",
-      type: "gauge",
-      samples: [{ value: Math.round(contractLag.thresholdMs / 1000) }],
-    },
-    {
-      name: "trustbridge_contract_sync_stall_threshold_seconds",
-      help: "Configured contract sync stall threshold in seconds (CONTRACT_SYNC_STALL_THRESHOLD_MS)",
-      type: "gauge",
-      samples: [{ value: Math.round(contractLag.stallThresholdMs / 1000) }],
-    },
-    {
-      name: "trustbridge_contract_sync_last_success_timestamp_seconds",
-      help: "Unix timestamp of the last fully successful contract sync, or 0 if none in this process",
-      type: "gauge",
-      samples: [
-        {
-          value: contractLag.lastSuccessAt
-            ? Math.floor(Date.parse(contractLag.lastSuccessAt) / 1000)
-            : 0,
-        },
-      ],
-    },
-    {
-      name: "trustbridge_contract_sync_lag_alerts_total",
-      help: "Contract sync lag alerts successfully delivered since process start (process-local)",
+      name: "trustbridge_contract_sync_alerts_total",
+      help: "Total contract sync alerts emitted since process start",
       type: "counter",
-      samples: [{ value: contractAlerts.sentCount }],
+      samples: [{ value: contractAlerts.totalAlerts }],
     },
   ];
 
-  // Schema guards (#773): drop any metric whose name/labels would produce
-  // malformed exposition or a cardinality bomb, and log the stable reason.
-  const exportable = [...metrics, ...lagMetrics].filter((metric) => {
+  for (const metric of metrics) {
     const reason = validateMetric(metric);
     if (reason) {
-      console.warn(`[metrics] dropping ${metric.name}: ${reason}`);
-      return false;
+      return NextResponse.json(
+        { error: "Invalid metric exposition", reason },
+        { status: 500 },
+      );
     }
-    return true;
-  });
+  }
 
-  const body = formatPrometheus(exportable);
-
+  const body = formatPrometheus(metrics);
   return new NextResponse(body, {
     status: 200,
     headers: {
       "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
-      "Cache-Control": "no-store, max-age=0",
+      "Cache-Control": "no-store",
     },
   });
 }
