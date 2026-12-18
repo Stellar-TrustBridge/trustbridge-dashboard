@@ -1,147 +1,94 @@
-import "server-only";
-
-/**
- * Cursor-based pagination configuration
- */
-export interface CursorPaginationOptions {
-  /**
-   * Base64-encoded cursor pointing to a record.
-   * Typically the ID of the last record from the previous page.
-   */
-  cursor?: string;
-
-  /**
-   * Maximum number of records to return (default 50, max 100)
-   */
-  limit?: number;
-}
-
-/**
- * Response from a cursor-paginated query
- */
-export interface CursorPaginationResult<T> {
-  data: T[];
-  nextCursor: string | null;
-  hasMore: boolean;
-}
-
-/**
- * Encodes a cursor value (typically an ID or timestamp) into base64
- */
-export function encodeCursor(value: string): string {
-  return Buffer.from(value, "utf-8").toString("base64");
-}
-
-/**
- * Decodes a base64 cursor back to its original value.
- * Returns null for empty input or strings that are not valid base64
- * (Buffer.from does not throw on invalid base64 — it silently produces garbage).
- */
-export function decodeCursor(cursor: string): string | null {
-  if (!cursor) return null;
-
-  // Strict base64 alphabet check (standard encoding with optional padding).
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cursor) || cursor.length % 4 !== 0) {
-    return null;
-  }
-
-  try {
-    const decoded = Buffer.from(cursor, "base64").toString("utf-8");
-    // Round-trip via the same encoder we use for cursors — Node's Buffer
-    // tolerates some malformed input and would otherwise return garbage.
-    if (encodeCursor(decoded) !== cursor) {
-      return null;
-    }
-    return decoded;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Stable invalid-cursor error contract (issue #658).
- *
- * Clients must never treat a malformed/expired cursor as "restart at page 0"
- * without a signal — routes return HTTP 400 with this body instead.
- */
-export const INVALID_CURSOR_CODE = "INVALID_CURSOR" as const;
-
-export interface InvalidCursorErrorBody {
-  /** Backward-compatible string field used by existing `{ error }` handlers. */
-  error: string;
-  code: typeof INVALID_CURSOR_CODE;
-  message: string;
-  remediation: string;
-}
-
-export const INVALID_CURSOR_MESSAGE =
-  "The provided cursor is malformed, expired, or not valid base64.";
-
+export const INVALID_CURSOR_CODE = "INVALID_CURSOR";
+export const INVALID_CURSOR_MESSAGE = "Invalid pagination cursor";
 export const INVALID_CURSOR_REMEDIATION =
-  "Omit the cursor parameter to restart from the first page, or pass the nextCursor value returned by a previous response.";
+  "Restart pagination from the first page without a cursor, or use the nextCursor returned by the previous response.";
 
-/** Build the stable 400 body for an invalid/expired cursor. */
-export function buildInvalidCursorError(): InvalidCursorErrorBody {
+export type CursorErrorBody = {
+  error: {
+    code: typeof INVALID_CURSOR_CODE;
+    message: typeof INVALID_CURSOR_MESSAGE;
+    remediation: typeof INVALID_CURSOR_REMEDIATION;
+  };
+};
+
+export function invalidCursorBody(): CursorErrorBody {
   return {
-    error: "Invalid cursor",
-    code: INVALID_CURSOR_CODE,
-    message: INVALID_CURSOR_MESSAGE,
-    remediation: INVALID_CURSOR_REMEDIATION,
+    error: {
+      code: INVALID_CURSOR_CODE,
+      message: INVALID_CURSOR_MESSAGE,
+      remediation: INVALID_CURSOR_REMEDIATION,
+    },
   };
 }
 
-/** Type guard for the invalid-cursor error body. */
-export function isInvalidCursorErrorBody(
-  value: unknown
-): value is InvalidCursorErrorBody {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    (value as InvalidCursorErrorBody).code === INVALID_CURSOR_CODE
-  );
+export type CursorPayload = {
+  /** Opaque sort key of the last item on the previous page. */
+  after: string;
+  /** Optional expiry (epoch ms) so stale cursors are rejected. */
+  exp?: number;
+  /** Resource type the cursor was minted for; mismatches are rejected. */
+  type?: string;
+};
+
+export type DecodeCursorResult =
+  | { ok: true; payload: CursorPayload }
+  | { ok: false; reason: "malformed" | "expired" | "wrong_type" };
+
+function base64UrlEncode(input: string): string {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(input, "utf8")
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  }
+  return btoa(input).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/**
- * Validates and normalizes pagination options
- *
- * Distinguishes "no cursor supplied" from "cursor supplied but invalid" so
- * callers can signal invalid cursors instead of silently restarting at page 0.
- *
- * @returns Validated options with cursor (if valid), normalized limit, and
- *   `invalidCursor: true` when a non-empty cursor failed to decode.
- */
-export function validatePaginationOptions(
-  options: CursorPaginationOptions
-): { decodedCursor: string | null; limit: number; invalidCursor: boolean } {
-  const raw = options.cursor;
-  const hasCursor = raw !== undefined && raw !== null && raw !== "";
-  const decodedCursor = hasCursor ? decodeCursor(raw as string) : null;
-  const invalidCursor = hasCursor && decodedCursor === null;
-  const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
-
-  return { decodedCursor, limit, invalidCursor };
+function base64UrlDecode(input: string): string {
+  const padded = input.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = padded.length % 4 === 0 ? "" : "=".repeat(4 - (padded.length % 4));
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(padded + pad, "base64").toString("utf8");
+  }
+  return atob(padded + pad);
 }
 
-/**
- * Helper to build cursor pagination results
- * @param data Array of records from the current page
- * @param idAccessor Function to extract ID from each record
- * @param requestedLimit The requested page size
- * @returns Pagination result with nextCursor and hasMore flag
- */
-export function buildCursorResult<T>(
-  data: T[],
-  idAccessor: (item: T) => string,
-  requestedLimit: number
-): CursorPaginationResult<T> {
-  // Check if there are more records by fetching requestedLimit + 1
-  const hasMore = data.length > requestedLimit;
-  const pageData = data.slice(0, requestedLimit);
-  const nextCursor = hasMore ? encodeCursor(idAccessor(pageData[pageData.length - 1])) : null;
+export function encodeCursor(payload: CursorPayload): string {
+  return base64UrlEncode(JSON.stringify(payload));
+}
 
-  return {
-    data: pageData,
-    nextCursor,
-    hasMore,
-  };
+export function decodeCursor(
+  raw: string | null | undefined,
+  expectedType?: string,
+  now: number = Date.now(),
+): DecodeCursorResult {
+  if (!raw || typeof raw !== "string") {
+    return { ok: false, reason: "malformed" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(base64UrlDecode(raw));
+  } catch {
+    return { ok: false, reason: "malformed" };
+  }
+  if (!parsed || typeof parsed !== "object") {
+    return { ok: false, reason: "malformed" };
+  }
+  const candidate = parsed as Partial<CursorPayload>;
+  if (typeof candidate.after !== "string" || candidate.after.length === 0) {
+    return { ok: false, reason: "malformed" };
+  }
+  if (candidate.exp !== undefined) {
+    if (typeof candidate.exp !== "number" || !Number.isFinite(candidate.exp)) {
+      return { ok: false, reason: "malformed" };
+    }
+    if (candidate.exp <= now) {
+      return { ok: false, reason: "expired" };
+    }
+  }
+  if (expectedType !== undefined && candidate.type !== expectedType) {
+    return { ok: false, reason: "wrong_type" };
+  }
+  return { ok: true, payload: candidate as CursorPayload };
 }
