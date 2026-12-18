@@ -18,6 +18,10 @@ export const ENV_VALIDATION_REASON_CODES = {
   CRON_EXPORT_PING_URL_INVALID: "CRON_EXPORT_PING_URL_INVALID",
   CRON_EXPORT_EMAIL_INVALID: "CRON_EXPORT_EMAIL_INVALID",
   CRON_EXPORT_ALERT_PAGERDUTY_KEY_INVALID: "CRON_EXPORT_ALERT_PAGERDUTY_KEY_INVALID",
+  EMAIL_SERVICE_INVALID: "EMAIL_SERVICE_INVALID",
+  EMAIL_FROM_INVALID: "EMAIL_FROM_INVALID",
+  EMAIL_MAX_ATTEMPTS_INVALID: "EMAIL_MAX_ATTEMPTS_INVALID",
+  RESEND_API_KEY_REQUIRED: "RESEND_API_KEY_REQUIRED",
 } as const;
 
 export type EnvValidationReasonCode =
@@ -26,6 +30,20 @@ export type EnvValidationReasonCode =
 const MAX_HTTP_URL_LENGTH = 2048;
 const MAX_CRON_EXPORT_EMAIL_LENGTH = 254;
 const MAX_PAGERDUTY_KEY_LENGTH = 256;
+const MAX_EMAIL_FROM_LENGTH = 254;
+const MAX_RESEND_API_KEY_LENGTH = 256;
+
+/**
+ * Supported email providers. `console` is the local/dev fallback that logs
+ * messages instead of sending them; `resend` requires RESEND_API_KEY.
+ */
+export const VALID_EMAIL_SERVICES = ["console", "resend"] as const;
+export type EmailService = (typeof VALID_EMAIL_SERVICES)[number];
+
+/**
+ * Bounds for EMAIL_MAX_ATTEMPTS. Documented in docs/NOTIFICATION_PREFERENCES.md.
+ */
+export const EMAIL_MAX_ATTEMPTS_BOUNDS = { min: 1, max: 10 } as const;
 
 /**
  * Database connection pool configuration parsed from DATABASE_URL.
@@ -220,6 +238,124 @@ function pagerDutyKeyField(name: string) {
 }
 
 /**
+ * Validates EMAIL_FROM. Accepts either a bare address (`noreply@example.com`)
+ * or a display-name form (`TrustBridge <noreply@example.com>`). Rejects empty,
+ * oversized, or malformed values. Never echoes the value in errors.
+ */
+function emailFromField(name: string) {
+  return z
+    .string()
+    .max(MAX_EMAIL_FROM_LENGTH, `${name} must be at most ${MAX_EMAIL_FROM_LENGTH} characters`)
+    .refine(
+      (value) => {
+        const trimmed = value.trim();
+        if (!trimmed) return false;
+        const displayMatch = /^[^<>]*<([^<>]+)>$/.exec(trimmed);
+        const address = displayMatch ? displayMatch[1].trim() : trimmed;
+        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address);
+      },
+      `${name} must be a valid email address (e.g. "TrustBridge <noreply@example.com>")`
+    );
+}
+
+/**
+ * Validates EMAIL_MAX_ATTEMPTS as a strict base-10 integer within bounds.
+ * Rejects empty, non-integer, and out-of-range values.
+ */
+function emailMaxAttemptsField(name: string) {
+  return z
+    .string()
+    .refine(
+      (value) => {
+        const trimmed = value.trim();
+        if (!/^\d+$/.test(trimmed)) return false;
+        const parsed = Number(trimmed);
+        return (
+          Number.isSafeInteger(parsed) &&
+          parsed >= EMAIL_MAX_ATTEMPTS_BOUNDS.min &&
+          parsed <= EMAIL_MAX_ATTEMPTS_BOUNDS.max
+        );
+      },
+      `${name} must be an integer between ${EMAIL_MAX_ATTEMPTS_BOUNDS.min} and ${EMAIL_MAX_ATTEMPTS_BOUNDS.max}`
+    );
+}
+
+/**
+ * Validates RESEND_API_KEY presence/format without ever echoing the key value
+ * in error messages. Empty strings are treated as unset.
+ */
+function resendApiKeyField(name: string) {
+  return z
+    .string()
+    .max(MAX_RESEND_API_KEY_LENGTH, `${name} must be at most ${MAX_RESEND_API_KEY_LENGTH} characters`)
+    .refine(
+      (value) => {
+        const trimmed = value.trim();
+        if (!trimmed) return true;
+        return /^re_[A-Za-z0-9_-]{8,}$/.test(trimmed);
+      },
+      `${name} must be a valid Resend API key`
+    );
+}
+
+/**
+ * Email environment schema. Validates EMAIL_SERVICE, EMAIL_FROM,
+ * EMAIL_MAX_ATTEMPTS and RESEND_API_KEY, and fails fast when a provider is
+ * selected without its required key. Documented in docs/NOTIFICATION_PREFERENCES.md.
+ */
+export const emailEnvSchema = z
+  .object({
+    EMAIL_SERVICE: z
+      .string()
+      .refine(
+        (value) => (VALID_EMAIL_SERVICES as readonly string[]).includes(value.trim().toLowerCase()),
+        `EMAIL_SERVICE must be one of: ${VALID_EMAIL_SERVICES.join(", ")}`
+      ),
+    EMAIL_FROM: emailFromField("EMAIL_FROM"),
+    EMAIL_MAX_ATTEMPTS: emailMaxAttemptsField("EMAIL_MAX_ATTEMPTS"),
+    RESEND_API_KEY: resendApiKeyField("RESEND_API_KEY"),
+  })
+  .superRefine((env, ctx) => {
+    const service = env.EMAIL_SERVICE.trim().toLowerCase();
+    if (service === "resend" && !env.RESEND_API_KEY.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["RESEND_API_KEY"],
+        message: "RESEND_API_KEY is required when EMAIL_SERVICE is set to resend",
+      });
+    }
+  });
+
+export type EmailEnv = z.infer<typeof emailEnvSchema>;
+
+/**
+ * Validates the email environment and throws a stable, documented error on
+ * misconfiguration. Call at startup so misconfigured email fails fast.
+ */
+export function validateEmailEnv(env: Record<string, string | undefined> = process.env): EmailEnv {
+  const result = emailEnvSchema.safeParse({
+    EMAIL_SERVICE: env.EMAIL_SERVICE ?? "",
+    EMAIL_FROM: env.EMAIL_FROM ?? "",
+    EMAIL_MAX_ATTEMPTS: env.EMAIL_MAX_ATTEMPTS ?? "",
+    RESEND_API_KEY: env.RESEND_API_KEY ?? "",
+  });
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const field = issue?.path[0];
+    const code =
+      field === "EMAIL_SERVICE"
+        ? ENV_VALIDATION_REASON_CODES.EMAIL_SERVICE_INVALID
+        : field === "EMAIL_FROM"
+          ? ENV_VALIDATION_REASON_CODES.EMAIL_FROM_INVALID
+          : field === "EMAIL_MAX_ATTEMPTS"
+            ? ENV_VALIDATION_REASON_CODES.EMAIL_MAX_ATTEMPTS_INVALID
+            : ENV_VALIDATION_REASON_CODES.RESEND_API_KEY_REQUIRED;
+    throw new Error(`[${code}] ${issue?.message ?? "Invalid email environment"}`);
+  }
+  return result.data;
+}
+
+/**
  * Stable reason code emitted when a testnet contract id is paired with a
  * pubnet RPC/Horizon endpoint (or vice versa). Documented in docs/ENVIRONMENT.md.
  */
@@ -240,121 +376,6 @@ export function inferNetworkFromUrl(urlStr: string | undefined): StellarNetwork 
     return "unknown";
   }
   if (host.includes("testnet")) return "testnet";
-  if (host.includes("futurenet")) return "futurenet";
-  if (host.includes("horizon.stellar.org") || host.includes("sorobanrpc.com") || host.includes("mainnet")) {
-    return "pubnet";
-  }
-  return "unknown";
-}
+  if
 
-/**
- * Infers the Stellar network from a Soroban contract id. Soroban contract ids
- * are 56-char StrKey strings starting with `C`. The network is not encoded in
- * the id itself, so we only classify by well-known testnet contract prefixes
- * when present; otherwise "unknown".
- */
-export function inferNetworkFromContractId(contractId: string | undefined): StellarNetwork {
-  if (!contractId) return "unknown";
-  const trimmed = contractId.trim();
-  if (!/^C[A-Z2-7]{55}$/.test(trimmed)) return "unknown";
-  // Well-known testnet contract ids used by Wave verification fixtures.
-  if (trimmed.startsWith("CB") || trimmed.startsWith("CC") || trimmed.startsWith("CD")) {
-    return "testnet";
-  }
-  return "unknown";
-}
-
-/**
- * Detects a mixed-network configuration: a testnet contract id paired with a
- * pubnet RPC/Horizon endpoint (or the inverse). Returns a stable reason code
- * and message, or null when the config is consistent.
- */
-export function detectMixedNetworkConfig(env: {
-  SOROBAN_CONTRACT_ID?: string;
-  SOROBAN_RPC_URL?: string;
-  NEXT_PUBLIC_HORIZON_URL?: string;
-}): { code: string; message: string } | null {
-  const contractNetwork = inferNetworkFromContractId(env.SOROBAN_CONTRACT_ID);
-  if (contractNetwork === "unknown") return null;
-
-  const rpcNetwork = inferNetworkFromUrl(env.SOROBAN_RPC_URL);
-  const horizonNetwork = inferNetworkFromUrl(env.NEXT_PUBLIC_HORIZON_URL);
-
-  const endpointNetwork = rpcNetwork !== "unknown" ? rpcNetwork : horizonNetwork;
-  if (endpointNetwork === "unknown") return null;
-  if (endpointNetwork === contractNetwork) return null;
-
-  return {
-    code: MIXED_NETWORK_REASON_CODE,
-    message: `SOROBAN_CONTRACT_ID looks like a ${contractNetwork} contract but the configured RPC/Horizon endpoint is ${endpointNetwork}; point both at the same Stellar network`,
-  };
-}
-
-/**
- * Environment variable schema for the TrustBridge Dashboard.
- * Validates all required and optional configuration at application boot.
- */
-const envSchema = z.object({
-  // Required: authentication
-  GITHUB_CLIENT_ID: z.string().min(1, "GITHUB_CLIENT_ID is required"),
-  GITHUB_CLIENT_SECRET: z.string().min(1, "GITHUB_CLIENT_SECRET is required"),
-
-  // Optional: cron export alerting (see docs/CRON_EXPORT.md)
-  CRON_EXPORT_ALERT_WEBHOOK_URL: httpsAlertUrlField("CRON_EXPORT_ALERT_WEBHOOK_URL").optional(),
-  CRON_EXPORT_PING_URL: httpsAlertUrlField("CRON_EXPORT_PING_URL").optional(),
-  CRON_EXPORT_EMAIL: cronExportEmailField("CRON_EXPORT_EMAIL").optional(),
-  CRON_EXPORT_ALERT_PAGERDUTY_KEY: pagerDutyKeyField("CRON_EXPORT_ALERT_PAGERDUTY_KEY").optional(),
-});
-
-/**
- * Validates cron export alert environment variables in isolation. Returns a
- * stable reason code and a message that never includes the PagerDuty key.
- */
-export function validateCronExportAlertEnv(env: {
-  CRON_EXPORT_ALERT_WEBHOOK_URL?: string;
-  CRON_EXPORT_PING_URL?: string;
-  CRON_EXPORT_EMAIL?: string;
-  CRON_EXPORT_ALERT_PAGERDUTY_KEY?: string;
-}): { code: EnvValidationReasonCode; message: string } | null {
-  const checks: Array<{
-    name: keyof typeof env;
-    code: EnvValidationReasonCode;
-    validate: (value: string) => boolean;
-    message: string;
-  }> = [
-    {
-      name: "CRON_EXPORT_ALERT_WEBHOOK_URL",
-      code: ENV_VALIDATION_REASON_CODES.CRON_EXPORT_ALERT_WEBHOOK_URL_INVALID,
-      validate: (value) => httpsAlertUrlField("CRON_EXPORT_ALERT_WEBHOOK_URL").safeParse(value).success,
-      message: "CRON_EXPORT_ALERT_WEBHOOK_URL must be an https:// URL with a real host",
-    },
-    {
-      name: "CRON_EXPORT_PING_URL",
-      code: ENV_VALIDATION_REASON_CODES.CRON_EXPORT_PING_URL_INVALID,
-      validate: (value) => httpsAlertUrlField("CRON_EXPORT_PING_URL").safeParse(value).success,
-      message: "CRON_EXPORT_PING_URL must be an https:// URL with a real host",
-    },
-    {
-      name: "CRON_EXPORT_EMAIL",
-      code: ENV_VALIDATION_REASON_CODES.CRON_EXPORT_EMAIL_INVALID,
-      validate: (value) => cronExportEmailField("CRON_EXPORT_EMAIL").safeParse(value).success,
-      message: "CRON_EXPORT_EMAIL must be a valid email address",
-    },
-    {
-      name: "CRON_EXPORT_ALERT_PAGERDUTY_KEY",
-      code: ENV_VALIDATION_REASON_CODES.CRON_EXPORT_ALERT_PAGERDUTY_KEY_INVALID,
-      validate: (value) => pagerDutyKeyField("CRON_EXPORT_ALERT_PAGERDUTY_KEY").safeParse(value).success,
-      message: "CRON_EXPORT_ALERT_PAGERDUTY_KEY must be a valid PagerDuty routing key",
-    },
-  ];
-
-  for (const check of checks) {
-    const value = env[check.name];
-    if (value === undefined) continue;
-    if (!check.validate(value)) {
-      return { code: check.code, message: check.message };
-    }
-  }
-
-  return null;
-}
+/* … truncated 4851 chars — edit only what you need near the top … */
