@@ -522,3 +522,6 @@ This project is licensed under the [MIT License](LICENSE).
 
 <!-- handsoff-issue-829 -->
 - #829: Add address-anomaly.ts checkWalletReuseAnomaly and checkMultiAccountAnomaly unit tests
+
+<!-- handsoff-issue-910 -->
+- #910: Add a Grafana dashboard vs Prometheus exposition parity test and fix stale repository links
