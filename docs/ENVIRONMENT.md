@@ -455,7 +455,11 @@ Soroban RPC endpoint used to fetch contract events for the timeline panel. Defau
 
 ### `SOROBAN_NETWORK_PASSPHRASE`
 
-Optional network passphrase used when signing Soroban transactions. Defaults to `Networks.TESTNET` (`"Test SDF Network ; September 2015"`) in `src/lib/contract-sync.ts` and `src/lib/network-config.ts`. Set it to `"Public Global Stellar Network ; September 2015"` whenever `SOROBAN_RPC_URL` points at mainnet; leaving the testnet default produces signatures that the mainnet network rejects even when both URLs classify correctly.
+Optional network passphrase used when signing Soroban transactions. When unset, `resolveSorobanNetworkPassphrase()` in `src/lib/network-config.ts` derives it from `NEXT_PUBLIC_HORIZON_URL`: the pubnet passphrase (`"Public Global Stellar Network ; September 2015"`) for `horizon.stellar.org`, the futurenet passphrase (`"Test SDF Future Network ; October 2022"`) for `horizon-futurenet.stellar.org`, and the testnet passphrase (`"Test SDF Network ; September 2015"`) otherwise. `src/lib/contract-sync.ts` still defaults to `Networks.TESTNET`, so set it explicitly whenever `SOROBAN_RPC_URL` points at mainnet.
+
+`validateEnv()` rejects a passphrase that names a different network than the configured endpoints (Soroban RPC first, Horizon as fallback) with `ENV_PASSPHRASE_NETWORK_MISMATCH` — such a configuration would sign registrations for the wrong network. Custom passphrases (e.g. a standalone network) and unrecognized endpoint hosts are not checked.
+
+Pubnet endpoints must use `https://`: a plain-`http://` `NEXT_PUBLIC_HORIZON_URL` or `SOROBAN_RPC_URL` that points at pubnet fails boot with `ENV_INSECURE_PUBNET_URL`. Testnet, futurenet and local endpoints may still use `http://`.
 
 ### `SOROBAN_OUTBOX_INTERVAL_MS`
 
