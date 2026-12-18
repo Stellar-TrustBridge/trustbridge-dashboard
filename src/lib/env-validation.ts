@@ -18,6 +18,9 @@ export const ENV_VALIDATION_REASON_CODES = {
   CRON_EXPORT_PING_URL_INVALID: "CRON_EXPORT_PING_URL_INVALID",
   CRON_EXPORT_EMAIL_INVALID: "CRON_EXPORT_EMAIL_INVALID",
   CRON_EXPORT_ALERT_PAGERDUTY_KEY_INVALID: "CRON_EXPORT_ALERT_PAGERDUTY_KEY_INVALID",
+  DIGEST_SUPPRESS_EMPTY_INVALID: "DIGEST_SUPPRESS_EMPTY_INVALID",
+  DISPUTE_SLA_HOURS_INVALID: "DISPUTE_SLA_HOURS_INVALID",
+  ORG_TIMEZONE_INVALID: "ORG_TIMEZONE_INVALID",
   EMAIL_SERVICE_INVALID: "EMAIL_SERVICE_INVALID",
   EMAIL_FROM_INVALID: "EMAIL_FROM_INVALID",
   EMAIL_MAX_ATTEMPTS_INVALID: "EMAIL_MAX_ATTEMPTS_INVALID",
@@ -32,6 +35,7 @@ const MAX_CRON_EXPORT_EMAIL_LENGTH = 254;
 const MAX_PAGERDUTY_KEY_LENGTH = 256;
 const MAX_EMAIL_FROM_LENGTH = 254;
 const MAX_RESEND_API_KEY_LENGTH = 256;
+const MAX_TIMEZONE_LENGTH = 64;
 
 /**
  * Supported email providers. `console` is the local/dev fallback that logs
@@ -238,144 +242,99 @@ function pagerDutyKeyField(name: string) {
 }
 
 /**
- * Validates EMAIL_FROM. Accepts either a bare address (`noreply@example.com`)
- * or a display-name form (`TrustBridge <noreply@example.com>`). Rejects empty,
- * oversized, or malformed values. Never echoes the value in errors.
+ * Strict boolean parsing for env flags such as DIGEST_SUPPRESS_EMPTY.
+ * Accepts only the documented literals (case-insensitive): "true"/"false",
+ * "1"/"0", "yes"/"no", "on"/"off". Empty strings are treated as unset.
+ * Any other value (e.g. "maybe", "2", "tru") is rejected so a typo cannot
+ * silently flip digest behavior.
  */
-function emailFromField(name: string) {
+export function parseStrictBooleanEnv(raw: string | undefined): boolean | undefined {
+  if (raw === undefined) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized === "true" || normalized === "1" || normalized === "yes" || normalized === "on") {
+    return true;
+  }
+  if (normalized === "false" || normalized === "0" || normalized === "no" || normalized === "off") {
+    return false;
+  }
+  throw new Error(
+    `DIGEST_SUPPRESS_EMPTY must be a boolean (true/false, 1/0, yes/no, on/off); received "${raw}"`
+  );
+}
+
+/**
+ * Validates an IANA timezone identifier (e.g. "UTC", "America/New_York").
+ * Rejects empty, oversized, or unknown identifiers so freeze windows and SLA
+ * calculations cannot silently drift by hours.
+ */
+export function isValidIanaTimezone(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_TIMEZONE_LENGTH) return false;
+  try {
+    // Intl.DateTimeFormat throws RangeError for unknown timezone identifiers.
+    new Intl.DateTimeFormat("en-US", { timeZone: trimmed });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Optional DIGEST_SUPPRESS_EMPTY field. Empty strings are treated as unset.
+ */
+function digestSuppressEmptyField() {
   return z
     .string()
-    .max(MAX_EMAIL_FROM_LENGTH, `${name} must be at most ${MAX_EMAIL_FROM_LENGTH} characters`)
     .refine(
       (value) => {
-        const trimmed = value.trim();
-        if (!trimmed) return false;
-        const displayMatch = /^[^<>]*<([^<>]+)>$/.exec(trimmed);
-        const address = displayMatch ? displayMatch[1].trim() : trimmed;
-        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address);
+        try {
+          parseStrictBooleanEnv(value);
+          return true;
+        } catch {
+          return false;
+        }
       },
-      `${name} must be a valid email address (e.g. "TrustBridge <noreply@example.com>")`
+      `DIGEST_SUPPRESS_EMPTY must be a boolean (true/false, 1/0, yes/no, on/off)`
     );
 }
 
 /**
- * Validates EMAIL_MAX_ATTEMPTS as a strict base-10 integer within bounds.
- * Rejects empty, non-integer, and out-of-range values.
+ * Optional DISPUTE_SLA_HOURS field. Must be a positive finite number when set.
+ * Empty strings are treated as unset.
  */
-function emailMaxAttemptsField(name: string) {
+function disputeSlaHoursField() {
   return z
     .string()
-    .refine(
-      (value) => {
-        const trimmed = value.trim();
-        if (!/^\d+$/.test(trimmed)) return false;
-        const parsed = Number(trimmed);
-        return (
-          Number.isSafeInteger(parsed) &&
-          parsed >= EMAIL_MAX_ATTEMPTS_BOUNDS.min &&
-          parsed <= EMAIL_MAX_ATTEMPTS_BOUNDS.max
-        );
-      },
-      `${name} must be an integer between ${EMAIL_MAX_ATTEMPTS_BOUNDS.min} and ${EMAIL_MAX_ATTEMPTS_BOUNDS.max}`
-    );
-}
-
-/**
- * Validates RESEND_API_KEY presence/format without ever echoing the key value
- * in error messages. Empty strings are treated as unset.
- */
-function resendApiKeyField(name: string) {
-  return z
-    .string()
-    .max(MAX_RESEND_API_KEY_LENGTH, `${name} must be at most ${MAX_RESEND_API_KEY_LENGTH} characters`)
     .refine(
       (value) => {
         const trimmed = value.trim();
         if (!trimmed) return true;
-        return /^re_[A-Za-z0-9_-]{8,}$/.test(trimmed);
+        const parsed = Number(trimmed);
+        return Number.isFinite(parsed) && parsed > 0;
       },
-      `${name} must be a valid Resend API key`
+      `DISPUTE_SLA_HOURS must be a positive number`
     );
 }
 
 /**
- * Email environment schema. Validates EMAIL_SERVICE, EMAIL_FROM,
- * EMAIL_MAX_ATTEMPTS and RESEND_API_KEY, and fails fast when a provider is
- * selected without its required key. Documented in docs/NOTIFICATION_PREFERENCES.md.
+ * Optional ORG_TIMEZONE field. Must be a valid IANA timezone when set.
+ * Empty strings are treated as unset.
  */
-export const emailEnvSchema = z
-  .object({
-    EMAIL_SERVICE: z
-      .string()
-      .refine(
-        (value) => (VALID_EMAIL_SERVICES as readonly string[]).includes(value.trim().toLowerCase()),
-        `EMAIL_SERVICE must be one of: ${VALID_EMAIL_SERVICES.join(", ")}`
-      ),
-    EMAIL_FROM: emailFromField("EMAIL_FROM"),
-    EMAIL_MAX_ATTEMPTS: emailMaxAttemptsField("EMAIL_MAX_ATTEMPTS"),
-    RESEND_API_KEY: resendApiKeyField("RESEND_API_KEY"),
-  })
-  .superRefine((env, ctx) => {
-    const service = env.EMAIL_SERVICE.trim().toLowerCase();
-    if (service === "resend" && !env.RESEND_API_KEY.trim()) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["RESEND_API_KEY"],
-        message: "RESEND_API_KEY is required when EMAIL_SERVICE is set to resend",
-      });
-    }
-  });
-
-export type EmailEnv = z.infer<typeof emailEnvSchema>;
-
-/**
- * Validates the email environment and throws a stable, documented error on
- * misconfiguration. Call at startup so misconfigured email fails fast.
- */
-export function validateEmailEnv(env: Record<string, string | undefined> = process.env): EmailEnv {
-  const result = emailEnvSchema.safeParse({
-    EMAIL_SERVICE: env.EMAIL_SERVICE ?? "",
-    EMAIL_FROM: env.EMAIL_FROM ?? "",
-    EMAIL_MAX_ATTEMPTS: env.EMAIL_MAX_ATTEMPTS ?? "",
-    RESEND_API_KEY: env.RESEND_API_KEY ?? "",
-  });
-  if (!result.success) {
-    const issue = result.error.issues[0];
-    const field = issue?.path[0];
-    const code =
-      field === "EMAIL_SERVICE"
-        ? ENV_VALIDATION_REASON_CODES.EMAIL_SERVICE_INVALID
-        : field === "EMAIL_FROM"
-          ? ENV_VALIDATION_REASON_CODES.EMAIL_FROM_INVALID
-          : field === "EMAIL_MAX_ATTEMPTS"
-            ? ENV_VALIDATION_REASON_CODES.EMAIL_MAX_ATTEMPTS_INVALID
-            : ENV_VALIDATION_REASON_CODES.RESEND_API_KEY_REQUIRED;
-    throw new Error(`[${code}] ${issue?.message ?? "Invalid email environment"}`);
-  }
-  return result.data;
+function orgTimezoneField() {
+  return z
+    .string()
+    .refine(
+      (value) => {
+        const trimmed = value.trim();
+        if (!trimmed) return true;
+        return isValidIanaTimezone(trimmed);
+      },
+      `ORG_TIMEZONE must be a valid IANA timezone identifier (e.g. UTC, America/New_York)`
+    );
 }
 
 /**
- * Stable reason code emitted when a testnet contract id is paired with a
- * pubnet RPC/Horizon endpoint (or vice versa). Documented in docs/ENVIRONMENT.md.
- */
-export const MIXED_NETWORK_REASON_CODE = "ENV_MIXED_NETWORK";
+ * Va
 
-type StellarNetwork = "pubnet" | "testnet" | "futurenet" | "unknown";
-
-/**
- * Infers the Stellar network from a URL host. Returns "unknown" when the host
- * does not carry a recognizable network marker (e.g. a custom proxy).
- */
-export function inferNetworkFromUrl(urlStr: string | undefined): StellarNetwork {
-  if (!urlStr) return "unknown";
-  let host: string;
-  try {
-    host = new URL(urlStr).hostname.toLowerCase();
-  } catch {
-    return "unknown";
-  }
-  if (host.includes("testnet")) return "testnet";
-  if
-
-/* … truncated 4851 chars — edit only what you need near the top … */
+/* … truncated 5013 chars — edit only what you need near the top … */
