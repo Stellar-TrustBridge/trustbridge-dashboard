@@ -87,20 +87,53 @@ backgroundQueue.registerHandler("recheck.single", async (job: Job) => {
 });
 
 /**
+ * Grace period (ms) the worker waits for an in-flight job to finish after a
+ * termination signal before forcing shutdown. Documented in docs/DEPLOYMENT.md.
+ */
+export const WORKER_SHUTDOWN_GRACE_MS = 30_000;
+
+/**
  * Runs the durable background worker until termination signal is received.
+ *
+ * On SIGINT/SIGTERM the worker stops claiming new jobs and waits up to
+ * WORKER_SHUTDOWN_GRACE_MS for the in-flight job to complete or release its
+ * lease. A second signal during shutdown is ignored to avoid a double shutdown.
  */
 export async function runWorker(): Promise<void> {
   console.log("Starting TrustBridge durable background worker...");
 
+  let shuttingDown = false;
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+
   const handleShutdown = (signal: string) => {
+    if (shuttingDown) {
+      console.log(`Received ${signal} while already shutting down. Ignoring.`);
+      return;
+    }
+    shuttingDown = true;
     console.log(`Received ${signal}. Shutting down worker gracefully...`);
     backgroundQueue.stop();
+    graceTimer = setTimeout(() => {
+      console.warn(
+        `Worker did not drain within ${WORKER_SHUTDOWN_GRACE_MS}ms grace period; forcing shutdown.`
+      );
+      backgroundQueue.stop();
+    }, WORKER_SHUTDOWN_GRACE_MS);
   };
 
-  process.on("SIGINT", () => handleShutdown("SIGINT"));
-  process.on("SIGTERM", () => handleShutdown("SIGTERM"));
+  const onSigint = () => handleShutdown("SIGINT");
+  const onSigterm = () => handleShutdown("SIGTERM");
 
-  await backgroundQueue.startWorkerLoop();
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+
+  try {
+    await backgroundQueue.startWorkerLoop();
+  } finally {
+    if (graceTimer) clearTimeout(graceTimer);
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+  }
 }
 
 export { backgroundQueue };
