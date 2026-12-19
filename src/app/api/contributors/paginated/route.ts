@@ -50,21 +50,8 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  let result: Awaited<ReturnType<typeof getContributorsPaginated>>;
-  try {
-    result = await getContributorsPaginated(cursor, limit);
-  } catch (error) {
-    // Cursors that pass syntactic validation but fail decoding/lookup
-    // (tampered, expired, or wrong-type) must surface the same stable
-    // INVALID_CURSOR contract instead of a generic 500.
-    if (isInvalidCursorError(error)) {
-      return NextResponse.json(buildInvalidCursorError(), { status: 400 });
-    }
-    throw error;
-  }
-
   const [{ contributors, nextCursor, hasMore }, total] = await Promise.all([
-    Promise.resolve(result),
+    getContributorsPaginated(cursor, limit),
     prisma.registration.count({ where: { deletedAt: null } }),
   ]);
 
@@ -75,15 +62,4 @@ export async function GET(request: NextRequest) {
     nextCursor: nextCursor ?? undefined,
     registryMode: getRegistryMode(),
   });
-}
-
-function isInvalidCursorError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const code = (error as { code?: unknown }).code;
-  const name = (error as { name?: unknown }).name;
-  return (
-    code === "INVALID_CURSOR" ||
-    name === "InvalidCursorError" ||
-    (error instanceof Error && /invalid cursor/i.test(error.message))
-  );
 }

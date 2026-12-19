@@ -35,10 +35,9 @@ const OUTBOX_INTERVAL_MS = Number(
 
 let outboxTimer = null;
 let outboxRunning = false;
-let shuttingDown = false;
 
 async function runOutboxTick() {
-  if (outboxRunning || shuttingDown) return;
+  if (outboxRunning) return;
   outboxRunning = true;
   try {
     await processSorobanOutbox();
@@ -64,11 +63,6 @@ function stopOutboxLoop() {
 }
 
 function shutdown(signal) {
-  if (shuttingDown) {
-    console.log(`Received ${signal} while already shutting down; ignoring.`);
-    return;
-  }
-  shuttingDown = true;
   console.log(`Received ${signal}, stopping worker...`);
   stopOutboxLoop();
   process.exit(0);

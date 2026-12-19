@@ -92,11 +92,9 @@ function isMatchingTrustline(
 
 /**
  * Whether a matched trustline is authorized by the asset issuer.
- * Horizon exposes `is_authorized` on asset balance lines. A trustline that is
- * only authorized to maintain liabilities (`is_authorized_to_maintain_liabilities`)
- * is NOT fully authorized — payouts will fail — so it must be treated as
- * unauthorized. A missing `is_authorized` flag is also treated as unauthorized
- * to avoid false positives.
+ * Horizon exposes `is_authorized` on asset balance lines. Assets that do not
+ * require authorization omit or set it true, so a missing flag is treated as
+ * authorized to avoid false negatives.
  */
 export function isTrustlineAuthorized(
   balance: AccountBalance | undefined
@@ -105,7 +103,7 @@ export function isTrustlineAuthorized(
   if ("is_authorized" in balance && typeof balance.is_authorized === "boolean") {
     return balance.is_authorized;
   }
-  return false;
+  return true;
 }
 
 export interface CheckOptions {
