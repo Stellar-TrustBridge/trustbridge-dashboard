@@ -565,7 +565,9 @@ for the reason codes and where the value is exposed.
 
 Age of contract-sync progress (or of the frozen Soroban RPC cursor) that is
 reported as **stalled**. Non-positive or invalid values fall back to the
-default. Defaults to `3600000` (60 minutes).
+default. The value must be a positive base-10 integer in milliseconds; strings
+with suffixes, decimals, or exponent notation are invalid. Defaults to
+`3600000` (60 minutes).
 
 ### `CONTRACT_SYNC_ALERT_WEBHOOK_URL`
 
