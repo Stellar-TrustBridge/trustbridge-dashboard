@@ -7,7 +7,7 @@ import { StrKey } from "stellar-sdk";
  * Server-only — never import this module from Client Components.
  */
 export function normalizeStellarAddress(address: string): string {
-  return address.trim();
+  return address.trim().toUpperCase();
 }
 
 export function isValidStellarAddress(address: string): boolean {

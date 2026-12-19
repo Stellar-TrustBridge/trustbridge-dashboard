@@ -5,15 +5,15 @@ import { StrKey } from "stellar-sdk";
  * Prefer this over format-only regex so we never QR or copy-confirm garbage.
  */
 export function isValidGAddress(address: string): boolean {
-  const trimmed = address.trim();
-  if (!trimmed) return false;
+  const normalized = normalizeGAddress(address);
+  if (!normalized) return false;
   try {
-    return StrKey.isValidEd25519PublicKey(trimmed);
+    return StrKey.isValidEd25519PublicKey(normalized);
   } catch {
     return false;
   }
 }
 
 export function normalizeGAddress(address: string): string {
-  return address.trim();
+  return address.trim().toUpperCase();
 }

@@ -425,6 +425,18 @@ HTTP(S) endpoint for the Soroban outbox worker that drains `SorobanOutbox` rows 
 
 Polling interval in milliseconds for `scripts/worker.mjs` outbox ticks. Positive integer; defaults to `15000` (15 seconds).
 
+### `SOROBAN_OUTBOX_LEASE_MS`
+
+Optional lease duration in milliseconds for worker claims. Positive values below
+the 1 ms minimum are clamped to 1 ms; zero, negative, malformed, and values
+above the 10 minute maximum fail with `INVALID_LEASE_MS`.
+
+### `OUTBOX_LAG_THRESHOLD_MS`
+
+Optional oldest-pending age threshold used by the web health probe. Defaults to
+`300000` ms (5 minutes) when unset or invalid. The outbox is classified as
+lagging only when its oldest pending entry is older than this threshold.
+
 ### `GITHUB_MAINTAINER_TEAM`
 
 GitHub team **slug** within `GITHUB_MAINTAINER_ORG`. When set, a user must belong to both the org **and** this team to be treated as a maintainer.

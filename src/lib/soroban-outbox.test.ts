@@ -8,11 +8,19 @@ import {
   drainSorobanOutboxWithLease,
   enqueueSorobanOutbox,
   failSorobanOutboxClaim,
+  getInMemoryOutboxMetrics,
+  getOutboxLagState,
+  getOutboxLagThresholdMs,
+  getSorobanOutboxLag,
   getSorobanOutboxEntry,
+  isEntryParked,
+  listPoisonedEntries,
   listSorobanOutbox,
   MAX_OUTBOX_BATCH_SIZE,
   MAX_OUTBOX_LEASE_MS,
   MAX_OUTBOX_WORKER_ID_LENGTH,
+  MIN_OUTBOX_LEASE_MS,
+  OUTBOX_DEFAULT_MAX_ATTEMPTS,
   releaseSorobanOutboxClaim,
   resolveOutboxLeaseMs,
   setSorobanOutboxSink,
@@ -265,6 +273,90 @@ describe("in-memory Soroban outbox", () => {
     expect(entry.id).toBe("large-payload");
     expect(duplicate).toBe(entry);
     expect(listSorobanOutbox()).toEqual([entry]);
+  });
+});
+
+describe("Soroban outbox lag and poisoned-entry reporting (Issue #886)", () => {
+  const originalThreshold = process.env.OUTBOX_LAG_THRESHOLD_MS;
+
+  beforeEach(() => {
+    clearSorobanOutbox();
+    setSorobanOutboxSink(undefined);
+    process.env.OUTBOX_LAG_THRESHOLD_MS = "1000";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+  });
+
+  afterEach(() => {
+    clearSorobanOutbox();
+    setSorobanOutboxSink(undefined);
+    if (originalThreshold === undefined) delete process.env.OUTBOX_LAG_THRESHOLD_MS;
+    else process.env.OUTBOX_LAG_THRESHOLD_MS = originalThreshold;
+    vi.useRealTimers();
+  });
+
+  it("reports lag only when oldest pending age is over the threshold", async () => {
+    await enqueueSorobanOutbox({ registrationId: "lag-boundary" });
+    const now = Date.parse("2026-01-01T00:00:00.000Z");
+
+    expect(getOutboxLagThresholdMs()).toBe(1000);
+    expect(getSorobanOutboxLag(now + 1000)).toMatchObject({
+      pending: 1,
+      failed: 0,
+      oldestPendingAgeMs: 1000,
+    });
+    await expect(getOutboxLagState(now + 1000)).resolves.toMatchObject({
+      lagStatus: "ok",
+      reason: "ok",
+      thresholdMs: 1000,
+    });
+    await expect(getOutboxLagState(now + 1001)).resolves.toMatchObject({
+      lagStatus: "lagging",
+      reason: "lag_exceeded",
+      oldestPendingAgeMs: 1001,
+    });
+  });
+
+  it("parks failed entries at their retry limit and reports in-memory metrics", async () => {
+    const parked = await enqueueSorobanOutbox({ registrationId: "poisoned" });
+    const retrying = await enqueueSorobanOutbox({ registrationId: "retrying" });
+    Object.assign(parked, {
+      status: "FAILED",
+      attempts: OUTBOX_DEFAULT_MAX_ATTEMPTS,
+    });
+    Object.assign(retrying, { status: "FAILED", attempts: OUTBOX_DEFAULT_MAX_ATTEMPTS - 1 });
+
+    expect(isEntryParked(parked)).toBe(true);
+    expect(isEntryParked(retrying)).toBe(false);
+    expect(listPoisonedEntries()).toEqual([parked]);
+    expect(getInMemoryOutboxMetrics()).toMatchObject({
+      total: 2,
+      failed: 2,
+      parked: 1,
+    });
+  });
+
+  it("uses an entry-specific retry budget for parked status", async () => {
+    const entry = await enqueueSorobanOutbox({ registrationId: "custom-budget" });
+    Object.assign(entry, { status: "FAILED", attempts: 2, maxAttempts: 2 });
+
+    expect(isEntryParked(entry)).toBe(true);
+    expect(listPoisonedEntries()).toContain(entry);
+  });
+});
+
+describe("Soroban outbox lease minimum clamping (Issue #886)", () => {
+  const originalLeaseEnv = process.env.SOROBAN_OUTBOX_LEASE_MS;
+
+  afterEach(() => {
+    if (originalLeaseEnv === undefined) delete process.env.SOROBAN_OUTBOX_LEASE_MS;
+    else process.env.SOROBAN_OUTBOX_LEASE_MS = originalLeaseEnv;
+  });
+
+  it("clamps positive override and env leases below the minimum", () => {
+    expect(resolveOutboxLeaseMs(MIN_OUTBOX_LEASE_MS / 2)).toBe(MIN_OUTBOX_LEASE_MS);
+    process.env.SOROBAN_OUTBOX_LEASE_MS = String(MIN_OUTBOX_LEASE_MS / 2);
+    expect(resolveOutboxLeaseMs()).toBe(MIN_OUTBOX_LEASE_MS);
   });
 });
 

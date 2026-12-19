@@ -11,6 +11,13 @@ optional; `setFeatureFlag()` and `getAllFeatureFlags()` are provided for one.
 An admin-only read-only panel lives at `/dashboard/settings` and lists each
 flag's key, resolved value and source.
 
+`getFeatureFlag(key)` returns the resolved key, boolean value, source, risk
+classification, and description. Unknown keys throw an error with the message
+`Unknown feature flag: <key>`; boolean convenience checks (`isFeatureEnabled`)
+return `false` for an unknown key. The settings panel renders source labels
+through `flagSourceLabel()`: **Environment override**, **Database**,
+**Built-in default**, or **Fail-closed (DB unreadable)**.
+
 ---
 
 ## Resolution order

@@ -6,6 +6,7 @@ import { authOptions } from "@/lib/auth";
 import { DEFAULT_ASSET } from "@/lib/constants";
 import { assertSameOrigin } from "@/lib/csrf";
 import { checkStellarAddress } from "@/lib/horizon";
+import { normalizeStellarAddress } from "@/lib/stellar";
 import { prisma } from "@/lib/prisma";
 import {
   buildWalletProofInfo,
@@ -152,7 +153,7 @@ export async function POST(request: NextRequest) {
 
     // Hoisted for the racing-writer handler in `catch` below, which needs the
     // validated address even when the upsert throws.
-    stellarAddress = body.stellarAddress!.trim();
+    stellarAddress = normalizeStellarAddress(body.stellarAddress!);
 
     const existing = await prisma.registration.findFirst({
       where: { stellarAddress },

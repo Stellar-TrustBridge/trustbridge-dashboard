@@ -47,6 +47,7 @@ beforeEach(() => {
 
 afterEach(() => {
   process.env = ORIGINAL_ENV;
+  vi.restoreAllMocks();
 });
 
 describe("GET /api/settings/feature-flags", () => {
@@ -129,6 +130,22 @@ describe("GET /api/settings/feature-flags", () => {
     const otelFlag = body.flags.find((f: any) => f.key === "otel_traces");
     expect(otelFlag.enabled).toBe(true);
     expect(otelFlag.source).toBe("Database");
+  });
+
+  it("shows the fail-closed source label when the database cannot be read", async () => {
+    process.env.FEATURE_FLAGS_DB_ENABLED = "1";
+    findMany.mockRejectedValueOnce(new Error("database unavailable"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(getServerSession).mockResolvedValueOnce({
+      user: { id: "maintainer-1", isMaintainer: true },
+    } as any);
+
+    const res = await GET();
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    const batchFlag = body.flags.find((f: any) => f.key === "batch_recheck");
+    expect(batchFlag.enabled).toBe(false);
+    expect(batchFlag.source).toBe("Fail-closed (DB unreadable)");
   });
 
   it("unknown flag keys in DB do not crash the listing", async () => {

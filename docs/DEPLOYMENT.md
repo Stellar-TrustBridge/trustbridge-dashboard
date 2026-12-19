@@ -92,6 +92,8 @@ additionally needs. Names match [ENVIRONMENT.md](./ENVIRONMENT.md) and
 | `SOROBAN_CONTRACT_ID` | ✓ | ✓ | — | Outbox target contract |
 | `OUTBOX_POLL_INTERVAL_MS` | — | ✓ | — | Optional; default poll cadence |
 | `OUTBOX_BATCH_SIZE` | — | ✓ | — | Optional; rows drained per poll |
+| `OUTBOX_LAG_THRESHOLD_MS` | ✓ | — | — | Health lag boundary; defaults to 300000 ms; entries lag only when age is greater than the threshold |
+| `SOROBAN_OUTBOX_LEASE_MS` | — | ✓ | — | Optional lease duration; positive values below 1 ms are clamped to 1 ms; zero, negative, malformed, and over-maximum values fail validation |
 | `CRON_EXPORT_LOCK_TTL_MS` | — | — | ✓ | Optional; export lock staleness window |
 | `METRICS_SCRAPE_TOKEN` | ✓ | — | — | Required in prod for `/api/metrics/prometheus` |
 
@@ -129,6 +131,13 @@ If `oldest_pending_age` exceeds three poll intervals, the outbox worker is down
 or wedged. If the export lock is older than its TTL, the cron scheduler is not
 running or crashed mid-run. Restart the affected process; the outbox worker is
 idempotent and will resume from the cursor without duplicating submissions.
+
+The readiness health probe classifies an outbox as lagging only when the
+oldest pending age is strictly greater than `OUTBOX_LAG_THRESHOLD_MS` (default
+five minutes). In-memory poison reporting counts failed entries at or above
+their retry budget, which defaults to five attempts. A positive lease duration
+below the 1 ms minimum is clamped to 1 ms; non-positive or malformed values
+remain configuration errors.
 
 ---
 

@@ -13,6 +13,12 @@ to the configured treasury address.
 The export never throws — all database or email-transport failures are caught,
 recorded in the audit log, and surfaced via a structured result object.
 
+Dashboard CSV exports use the shared `src/lib/csv.ts` cell escaping. Cells
+beginning with `=`, `+`, `-`, `@`, tab, or carriage return are prefixed with an
+apostrophe before CSV quoting so spreadsheet applications treat contributor
+names, event memos, and similar values as text. JSON exports retain their
+original string values and JSON encoding.
+
 ---
 
 ## Quick setup

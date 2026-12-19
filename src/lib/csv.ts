@@ -1,5 +1,9 @@
 export function escapeCsvCell(value: unknown): string {
-  return `"${String(value ?? "").replace(/"/g, '""')}"`;
+  const raw = String(value ?? "");
+  // Spreadsheet applications may evaluate cells beginning with formula
+  // markers or control characters even when the CSV cell is quoted.
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 export function buildCsv(headers: string[], rows: unknown[][]): string {
