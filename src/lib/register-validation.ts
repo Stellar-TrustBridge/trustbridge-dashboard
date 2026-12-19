@@ -1,6 +1,6 @@
 import "server-only";
 
-import { isValidStellarAddress } from "@/lib/stellar";
+import { isValidStellarAddress, normalizeStellarAddress } from "@/lib/stellar";
 
 export interface RegistrationValidationError {
   field: string;
@@ -32,7 +32,7 @@ export function validateRegistrationInput(
     return errors; // Early exit since other validations depend on address existing
   }
 
-  const address = input.stellarAddress.trim();
+  const address = normalizeStellarAddress(input.stellarAddress);
 
   // Validate address format
   if (!isValidStellarAddress(address)) {

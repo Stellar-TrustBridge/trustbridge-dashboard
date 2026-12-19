@@ -19,6 +19,13 @@ describe("CSV helpers", () => {
     expect(escapeCsvCell(undefined)).toBe('""');
   });
 
+  it.each(["=SUM(A1:A2)", "+1+1", "-1+1", "@SUM(A1)", "\tcmd", "\rcmd"])(
+    "prefixes formula-like CSV cells beginning with %s",
+    (value) => {
+      expect(escapeCsvCell(value)).toBe(`"'${value}"`);
+    },
+  );
+
   it("builds CSV with headers and rows", () => {
     const csv = buildCsv(
       ["name", "value"],

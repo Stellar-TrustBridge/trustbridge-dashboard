@@ -20,6 +20,10 @@ vi.mock("@/lib/prisma", () => ({
 import { prisma } from "@/lib/prisma";
 import {
   clearFeatureFlagCache,
+  FEATURE_FLAGS,
+  FEATURE_FLAG_KEYS,
+  flagSourceLabel,
+  getFeatureFlag,
   getAllFeatureFlags,
   isFeatureEnabled,
   isFeatureEnabledForSubject,
@@ -52,6 +56,29 @@ afterEach(() => {
 });
 
 describe("built-in defaults", () => {
+  it("exports definitions for every feature flag key", () => {
+    expect(FEATURE_FLAG_KEYS).toEqual(Object.keys(FEATURE_FLAGS));
+  });
+
+  it("returns the default and its source when no override or DB row exists", async () => {
+    await expect(getFeatureFlag("batch_recheck")).resolves.toMatchObject({
+      key: "batch_recheck",
+      enabled: true,
+      source: "default",
+    });
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unknown flag key with a stable error", async () => {
+    await expect(getFeatureFlag("nope" as never)).rejects.toThrow(
+      "Unknown feature flag: nope",
+    );
+    await expect(getFeatureFlag("toString" as never)).rejects.toThrow(
+      "Unknown feature flag: toString",
+    );
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
   it("returns the default when there is no env override and no DB source", async () => {
     expect(await isFeatureEnabled("batch_recheck")).toBe(true);
     expect(await isFeatureEnabled("otel_traces")).toBe(false);
@@ -65,6 +92,17 @@ describe("built-in defaults", () => {
 });
 
 describe("env overrides", () => {
+  it("returns the env source and wins over an enabled DB row", async () => {
+    process.env.FEATURE_FLAGS_DB_ENABLED = "1";
+    process.env.FEATURE_FLAG_BATCH_RECHECK = "off";
+    findMany.mockResolvedValue([{ key: "batch_recheck", enabled: true }] as never);
+
+    await expect(getFeatureFlag("batch_recheck")).resolves.toMatchObject({
+      enabled: false,
+      source: "env",
+    });
+  });
+
   it("an env override wins over the default and is not a DB read", async () => {
     process.env.FEATURE_FLAG_BATCH_RECHECK = "off";
     expect(await isFeatureEnabled("batch_recheck")).toBe(false);
@@ -87,6 +125,17 @@ describe("env overrides", () => {
     process.env.FEATURE_FLAG_BATCH_RECHECK = "maybe";
     expect(await isFeatureEnabled("batch_recheck")).toBe(true); // default
   });
+
+  it("a malformed env boolean falls through to a DB row when enabled", async () => {
+    process.env.FEATURE_FLAGS_DB_ENABLED = "1";
+    process.env.FEATURE_FLAG_BATCH_RECHECK = "sometimes";
+    findMany.mockResolvedValue([{ key: "batch_recheck", enabled: false }] as never);
+
+    await expect(getFeatureFlag("batch_recheck")).resolves.toMatchObject({
+      enabled: false,
+      source: "db",
+    });
+  });
 });
 
 describe("database source", () => {
@@ -100,7 +149,10 @@ describe("database source", () => {
       { key: "batch_recheck", enabled: false },
     ] as never);
 
-    expect(await isFeatureEnabled("otel_traces")).toBe(true);
+    await expect(getFeatureFlag("otel_traces")).resolves.toMatchObject({
+      enabled: true,
+      source: "db",
+    });
     expect(await isFeatureEnabled("batch_recheck")).toBe(false);
   });
 
@@ -119,6 +171,17 @@ describe("database source", () => {
     clearFeatureFlagCache();
     await isFeatureEnabled("otel_traces");
     expect(findMany).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("flag source labels", () => {
+  it.each([
+    ["env", "Environment override"],
+    ["db", "Database"],
+    ["default", "Built-in default"],
+    ["fail-closed", "Fail-closed (DB unreadable)"],
+  ] as const)("labels %s for the settings panel", (source, label) => {
+    expect(flagSourceLabel(source)).toBe(label);
   });
 });
 

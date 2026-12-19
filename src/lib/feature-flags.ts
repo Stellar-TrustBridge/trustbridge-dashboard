@@ -99,6 +99,10 @@ export const FEATURE_FLAG_KEYS = Object.keys(FEATURE_FLAGS) as FeatureFlagKey[];
 const TRUTHY = new Set(["1", "true", "on", "yes", "enabled"]);
 const FALSY = new Set(["0", "false", "off", "no", "disabled"]);
 
+function isKnownFeatureFlag(key: string): key is FeatureFlagKey {
+  return Object.prototype.hasOwnProperty.call(FEATURE_FLAGS, key);
+}
+
 function parseBoolEnv(raw: string | undefined): boolean | undefined {
   if (raw == null) return undefined;
   const v = raw.trim().toLowerCase();
@@ -265,6 +269,9 @@ function resolve(
 
 /** Resolve a single flag using the documented precedence order. */
 export async function getFeatureFlag(key: FeatureFlagKey): Promise<ResolvedFlag> {
+  if (!isKnownFeatureFlag(key)) {
+    throw new Error(`Unknown feature flag: ${key}`);
+  }
   const dbFlags = dbSourceEnabled() ? await readDbFlags() : null;
   return resolve(key, dbFlags);
 }
@@ -272,7 +279,7 @@ export async function getFeatureFlag(key: FeatureFlagKey): Promise<ResolvedFlag>
 /** Convenience boolean check for a single flag. */
 export async function isFeatureEnabled(key: FeatureFlagKey): Promise<boolean> {
   // Fail closed for unknown keys (e.g. a stale caller after a flag is removed).
-  if (!(key in FEATURE_FLAGS)) return false;
+  if (!isKnownFeatureFlag(key)) return false;
   return (await getFeatureFlag(key)).enabled;
 }
 
@@ -291,7 +298,7 @@ export async function getAllFeatureFlags(): Promise<ResolvedFlag[]> {
  * touches the database, so it is safe from the Edge middleware runtime.
  */
 export function isFeatureEnabledFromEnv(key: FeatureFlagKey): boolean {
-  if (!(key in FEATURE_FLAGS)) return false;
+  if (!isKnownFeatureFlag(key)) return false;
   const override = envOverride(key);
   if (override !== undefined) return override;
   return FEATURE_FLAGS[key].default;
@@ -307,7 +314,7 @@ export async function setFeatureFlag(
   enabled: boolean,
   updatedById?: string,
 ): Promise<void> {
-  if (!(key in FEATURE_FLAGS)) {
+  if (!isKnownFeatureFlag(key)) {
     throw new Error(`Unknown feature flag: ${key}`);
   }
   if (!dbSourceEnabled()) {

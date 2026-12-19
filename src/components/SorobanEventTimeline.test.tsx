@@ -15,7 +15,10 @@ vi.mock("@/lib/csv", async () => {
   };
 });
 
-import { SorobanEventTimeline } from "@/components/SorobanEventTimeline";
+import {
+  exportSorobanEventsCsv,
+  SorobanEventTimeline,
+} from "@/components/SorobanEventTimeline";
 import { downloadCsv } from "@/lib/csv";
 import type { SorobanEventRow } from "@/types";
 
@@ -111,5 +114,22 @@ describe("SorobanEventTimeline", () => {
     expect(downloadCsv).toHaveBeenCalledTimes(1);
     expect(vi.mocked(downloadCsv).mock.calls[0][1]).toContain("evt-1");
     expect(vi.mocked(downloadCsv).mock.calls[0][1]).not.toContain("evt-2");
+  });
+
+  it("escapes formula-like event memos and values in CSV exports", () => {
+    const riskyPrefixes = ["=", "+", "-", "@", "\t", "\r"];
+    exportSorobanEventsCsv(
+      riskyPrefixes.map((prefix, index) => ({
+        ...events[0],
+        id: `evt-${index}`,
+        topic: ["memo"],
+        value: `${prefix}formula-${index}`,
+      })),
+    );
+
+    const csv = vi.mocked(downloadCsv).mock.calls[0][1];
+    for (const prefix of riskyPrefixes) {
+      expect(csv).toContain(`"'${prefix}formula-`);
+    }
   });
 });

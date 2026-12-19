@@ -39,3 +39,12 @@ copy. Cancelled checks leave it empty rather than showing stale error text.
 |---|---|---|
 | `Invalid CSRF token` (403) from `GET /api/address-history` | Missing, expired, or user-mismatched `x-csrf-token`. | Refresh the page so the client obtains a fresh token. See [CSRF protection](./CSRF.md#sensitive-read-routes-double-submit-csrf-token-required). |
 | A maintainer sees `redacted:<hash>` instead of a G-address | Maintainer lookup of another user's history projects addresses into a pseudonym by design. | Use the self-service export on the contributor's own session when the raw address is genuinely required. |
+
+## Stellar registration address format
+
+Registration accepts checksum-valid Stellar G-addresses. Input is trimmed and
+uppercased before validation and storage, so a lowercase G-address resolves to
+the same canonical address as its uppercase form. M-addresses (muxed accounts),
+C-addresses (contract IDs), checksum-invalid values, and strings containing
+zero-width characters are rejected. The server and client G-address helpers
+share the trim-and-uppercase normalization policy.

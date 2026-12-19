@@ -173,15 +173,15 @@ export function resolveOutboxLeaseMs(override?: number): number {
     if (
       typeof override !== "number" ||
       !Number.isFinite(override) ||
-      override < MIN_OUTBOX_LEASE_MS ||
+      override <= 0 ||
       override > MAX_OUTBOX_LEASE_MS
     ) {
       throw new SorobanOutboxError(
         SOROBAN_OUTBOX_REASON_CODES.INVALID_LEASE_MS,
-        `Invalid outbox leaseMs: must be a finite number between ${MIN_OUTBOX_LEASE_MS} and ${MAX_OUTBOX_LEASE_MS}`,
+        `Invalid outbox leaseMs: must be a finite number greater than 0 and at most ${MAX_OUTBOX_LEASE_MS}; values below ${MIN_OUTBOX_LEASE_MS} are clamped to the minimum`,
       );
     }
-    return Math.floor(override);
+    return Math.max(MIN_OUTBOX_LEASE_MS, Math.floor(override));
   }
 
   const rawEnv = process.env.SOROBAN_OUTBOX_LEASE_MS?.trim();
@@ -192,15 +192,15 @@ export function resolveOutboxLeaseMs(override?: number): number {
   const parsed = Number(rawEnv);
   if (
     !Number.isFinite(parsed) ||
-    parsed < MIN_OUTBOX_LEASE_MS ||
+    parsed <= 0 ||
     parsed > MAX_OUTBOX_LEASE_MS
   ) {
     throw new SorobanOutboxError(
       SOROBAN_OUTBOX_REASON_CODES.INVALID_LEASE_MS,
-      `Invalid SOROBAN_OUTBOX_LEASE_MS: must be a finite number between ${MIN_OUTBOX_LEASE_MS} and ${MAX_OUTBOX_LEASE_MS}`,
+      `Invalid SOROBAN_OUTBOX_LEASE_MS: must be a finite number greater than 0 and at most ${MAX_OUTBOX_LEASE_MS}; values below ${MIN_OUTBOX_LEASE_MS} are clamped to the minimum`,
     );
   }
-  return Math.floor(parsed);
+  return Math.max(MIN_OUTBOX_LEASE_MS, Math.floor(parsed));
 }
 
 function validateWorkerId(workerId: string): string {

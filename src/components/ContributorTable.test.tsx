@@ -22,8 +22,9 @@ vi.mock("@/lib/csv", async () => {
 import {
   ContributorTable,
   exportContributorsCsv,
+  exportContributorsJson,
 } from "@/components/ContributorTable";
-import { downloadCsv } from "@/lib/csv";
+import { downloadCsv, downloadJson } from "@/lib/csv";
 import type { ContributorRow } from "@/types";
 
 describe("ContributorTable", () => {
@@ -187,6 +188,28 @@ describe("ContributorTable", () => {
     expect(vi.mocked(downloadCsv).mock.calls[0][1]).toContain(
       "Required USDC trustline is missing."
     );
+  });
+
+  it("escapes formula-like usernames in contributor CSV exports", () => {
+    exportContributorsCsv(
+      [{ ...contributors[0], githubUsername: "=HYPERLINK(\"https://example.test\")" }],
+      true,
+    );
+
+    expect(vi.mocked(downloadCsv).mock.calls[0][1]).toContain(
+      `"'=HYPERLINK(""https://example.test"")"`,
+    );
+  });
+
+  it("keeps formula-like usernames as data in the JSON export", () => {
+    exportContributorsJson(
+      [{ ...contributors[0], githubUsername: "=HYPERLINK(\"https://example.test\")" }],
+      true,
+    );
+
+    expect(JSON.parse(vi.mocked(downloadJson).mock.calls[0][1])).toMatchObject([
+      { github_username: '=HYPERLINK("https://example.test")' },
+    ]);
   });
 
   // ── Export confirmation (issue #155) ────────────────────────────────────
