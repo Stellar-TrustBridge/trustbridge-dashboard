@@ -1,64 +1,106 @@
 /** @type {import('next').NextConfig} */
 
-// Baseline Content-Security-Policy.
-//
-// To extend the CSP (e.g. add a new analytics or error-reporting origin), append
-// the origin to the relevant directive below. Keep `'unsafe-inline'` for styles
-// and `'unsafe-eval'` in development only, as Next.js requires them.
-const isDev = process.env.NODE_ENV !== 'production';
+/**
+ * Allowed origin for CORS on public API endpoints.
+ *
+ * The W3C CORS specification (and browser implementations) requires
+ * Access-Control-Allow-Origin to contain either a single origin or "*".
+ * Multiple origins cannot be joined with commas in this header.
+ *
+ * The trustbridge-action runs server-side (Node.js fetch), so CORS does not
+ * apply to it. We set the primary trusted origin statically in Next config
+ * headers. For dynamic multi-origin reflection across multiple domains,
+ * origin validation can be handled dynamically in middleware or route handlers.
+ *
+ * Default trusted origin: "https://github.com"
+ */
+const ALLOWED_ORIGIN = "https://github.com";
 
-const cspDirectives = [
-  "default-src 'self'",
-  // Next.js runtime scripts plus PostHog and Sentry ingestion.
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''} https://*.posthog.com https://*.sentry.io`,
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://*.posthog.com",
-  "font-src 'self' data:",
-  // API calls to PostHog and Sentry, plus same-origin API routes.
-  "connect-src 'self' https://*.posthog.com https://*.sentry.io",
-  "frame-src 'self' https://*.sentry.io",
-  "frame-ancestors 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "object-src 'none'",
-].join('; ');
-
-const securityHeaders = [
-  { key: 'Content-Security-Policy', value: cspDirectives },
-  {
-    key: 'Strict-Transport-Security',
-    value: 'max-age=63072000; includeSubDomains; preload',
-  },
-  { key: 'X-Frame-Options', value: 'DENY' },
-  { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-  { key: 'X-Content-Type-Options', value: 'nosniff' },
-];
+/** Paths that receive CORS headers (public, no-auth endpoints). */
+const CORS_PATHS = ["/api/actions/lookup", "/api/check"];
 
 const nextConfig = {
+  // Next 14: keep stellar-sdk out of the RSC bundler (native deps)
+  experimental: {
+    serverComponentsExternalPackages: ["stellar-sdk", "sodium-native"],
+    // Enables src/instrumentation.ts (opt-in OpenTelemetry tracing, issue #203).
+    instrumentationHook: true,
+  },
+
   async headers() {
     return [
       {
-        source: '/:path*',
-        headers: securityHeaders,
+        source: "/api/actions/lookup",
+        headers: buildCorsHeaders(),
       },
       {
-        source: '/api/actions/lookup',
-        headers: [
-          { key: 'Access-Control-Allow-Origin', value: '*' },
-          { key: 'Access-Control-Allow-Methods', value: 'GET, POST, OPTIONS' },
-          { key: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization' },
-        ],
-      },
-      {
-        source: '/api/check',
-        headers: [
-          { key: 'Access-Control-Allow-Origin', value: '*' },
-          { key: 'Access-Control-Allow-Methods', value: 'GET, POST, OPTIONS' },
-          { key: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization' },
-        ],
+        source: "/api/check",
+        headers: buildCorsHeaders(),
       },
     ];
   },
+
+  webpack: (config, { isServer }) => {
+    config.externals.push("pino-pretty", "lokijs", "encoding");
+
+    // @sentry/nextjs is an optional peer dependency (see src/lib/sentry.ts:
+    // lazy require with a no-op fallback). Mark it external on the server so
+    // the build does not try to bundle a package that is intentionally absent.
+    if (isServer) {
+      config.externals.push(({ request }, callback) => {
+        if (request === "@sentry/nextjs") {
+          return callback(null, "commonjs @sentry/nextjs");
+        }
+        callback();
+      });
+    }
+
+    // Block accidental client bundling of stellar-sdk / native crypto
+    if (!isServer) {
+      config.resolve.alias = {
+        ...config.resolve.alias,
+        "stellar-sdk": false,
+        "@stellar/stellar-base": false,
+        "sodium-native": false,
+      };
+    }
+
+    return config;
+  },
 };
+
+/**
+ * Build CORS headers for a single path.
+ *
+ * Policy:
+ * - Reflect single trusted origin ALLOWED_ORIGIN (browsers reject comma-separated origin lists).
+ * - No wildcard (*) with credentials.
+ * - Methods: GET, POST, OPTIONS (preflight).
+ * - The Action is server-side — CORS headers are defensive, not functional.
+ */
+function buildCorsHeaders() {
+  return [
+    {
+      key: "Access-Control-Allow-Origin",
+      value: ALLOWED_ORIGIN,
+    },
+    {
+      key: "Access-Control-Allow-Methods",
+      value: "GET, POST, OPTIONS",
+    },
+    {
+      key: "Access-Control-Allow-Headers",
+      value: "Content-Type, Authorization, X-Cache-Bypass",
+    },
+    {
+      key: "Access-Control-Max-Age",
+      value: "86400",
+    },
+    {
+      key: "Vary",
+      value: "Origin",
+    },
+  ];
+}
 
 export default nextConfig;
