@@ -9,15 +9,7 @@ vi.mock("qrcode", () => ({
   },
 }));
 
-// Mock stellar-sdk to control address validation
-vi.mock("stellar-sdk", () => ({
-  StrKey: {
-    isValidEd25519PublicKey: vi.fn(),
-  },
-}));
-
 import QRCode from "qrcode";
-import { StrKey } from "stellar-sdk";
 
 const validAddress = "GDXNXL25GDM3N5LAR5FALA3VSGHFET3EOKLXRP3ITPPMR3PISTQSKSFS";
 const dataUrl =
@@ -26,7 +18,6 @@ const dataUrl =
 describe("AddressQr", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(StrKey.isValidEd25519PublicKey).mockReturnValue(true);
     vi.mocked(QRCode.toDataURL).mockResolvedValue(dataUrl);
   });
 
@@ -146,7 +137,6 @@ describe("AddressQr", () => {
 
   describe("invalid address handling", () => {
     it("renders nothing for invalid address", () => {
-      vi.mocked(StrKey.isValidEd25519PublicKey).mockReturnValue(false);
 
       const { container } = render(<AddressQr address="invalid" />);
 
@@ -155,7 +145,6 @@ describe("AddressQr", () => {
     });
 
     it("does not render loading state for invalid address", () => {
-      vi.mocked(StrKey.isValidEd25519PublicKey).mockReturnValue(false);
 
       render(<AddressQr address="invalid" />);
 
@@ -163,7 +152,6 @@ describe("AddressQr", () => {
     });
 
     it("returns null for empty address", () => {
-      vi.mocked(StrKey.isValidEd25519PublicKey).mockReturnValue(false);
 
       const { container } = render(<AddressQr address="" />);
 
@@ -171,7 +159,6 @@ describe("AddressQr", () => {
     });
 
     it("handles short addresses", () => {
-      vi.mocked(StrKey.isValidEd25519PublicKey).mockReturnValue(false);
 
       const { container } = render(<AddressQr address="G123" />);
 
@@ -241,7 +228,7 @@ describe("AddressQr", () => {
 
     it("regenerates QR when address changes", async () => {
       const address1 = validAddress;
-      const address2 = "GBSX7U7ARH74ENSCCX7FYTA5FS2YQXZHY737IBSZEOF72ULMITMZNKQ";
+      const address2 = "GDN4HXCOFEJADEB7ITEAEH4WTY6DA4BXYXLCBIQS3CBXIH5JUBV5GCD2";
 
       const { rerender } = render(<AddressQr address={address1} />);
 
@@ -250,7 +237,6 @@ describe("AddressQr", () => {
       });
 
       vi.mocked(QRCode.toDataURL).mockClear();
-      vi.mocked(StrKey.isValidEd25519PublicKey).mockReturnValue(true);
       vi.mocked(QRCode.toDataURL).mockResolvedValueOnce(dataUrl);
 
       rerender(<AddressQr address={address2} />);
