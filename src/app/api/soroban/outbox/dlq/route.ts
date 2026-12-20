@@ -21,18 +21,12 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const rawCursor = request.nextUrl.searchParams.get("cursor");
-  const cursor = rawCursor === null || rawCursor === "" ? undefined : rawCursor;
-
   try {
     const items = await listSorobanOutboxDeadLetters(
       session.user.maintainerOrgId ?? "default",
-      limit,
-      cursor
+      limit
     );
-    const nextCursor =
-      items.length === limit ? items[items.length - 1]?.id ?? null : null;
-    return NextResponse.json({ items, count: items.length, nextCursor });
+    return NextResponse.json({ items, count: items.length });
   } catch {
     return NextResponse.json(
       { error: "Failed to load Soroban outbox dead letters" },
