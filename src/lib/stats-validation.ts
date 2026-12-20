@@ -293,93 +293,63 @@ export function validateLabelValue(name: string, value: string): MetricValidatio
 }
 
 /**
- * Configuration gauges queried by docs/grafana/trustbridge-overview.json.
- *
- * These are emitted as numeric gauges only — never secret values, tokens, or
- * unmasked sensitive addresses. Missing or malformed configuration is reported
- * as 0 (or the documented default) so Grafana panels never silently appear
- * healthy when nothing is being reported.
+ * Validates a full metric schema: name plus label set, including per-label
+ * cardinality limits to prevent cardinality bombs.
  */
-export interface TrustbridgeConfigGaugeInput {
-  circuitBreakerFailureThreshold?: number | string | null;
-  circuitBreakerRecoveryMs?: number | string | null;
-  rateLimitMaxRequests?: number | string | null;
-  rateLimitWindowMs?: number | string | null;
-  sorobanContractConfigured?: boolean | string | null;
-  staleCsvMaxAgeMs?: number | string | null;
-}
+export function validateMetricSchema(
+  name: string,
+  labels: Record<string, string> = {}
+): MetricSchemaValidationResult {
+  const issues: MetricValidationIssue[] = [...validateMetricName(name)];
+  const seen = new Set<string>();
 
-/**
- * Coerces a config value to a finite non-negative number, falling back to 0
- * when the value is missing, malformed, or negative.
- */
-function toConfigNumber(value: number | string | null | undefined): number {
-  if (value === null || value === undefined || value === "") return 0;
-  const parsed = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0) return 0;
-  return parsed;
-}
-
-/**
- * Coerces a config value to a 0/1 gauge indicating whether it is configured.
- */
-function toConfigBoolean(value: boolean | string | null | undefined): number {
-  if (value === true) return 1;
-  if (typeof value === "string") {
-    const normalized = value.trim().toLowerCase();
-    if (normalized === "true" || normalized === "1" || normalized === "yes") return 1;
+  for (const [labelName, labelValue] of Object.entries(labels)) {
+    if (seen.has(labelName)) {
+      issues.push({
+        code: "DUPLICATE_LABEL_NAME",
+        message: `Duplicate label name "${labelName}"`,
+        field: "label",
+        name: labelName,
+      });
+    }
+    seen.add(labelName);
+    issues.push(...validateLabelName(labelName));
+    issues.push(...validateLabelValue(labelName, labelValue));
   }
-  return 0;
+
+  return { isValid: issues.length === 0, issues };
 }
 
 /**
- * Renders the trustbridge_config_* gauges queried by
- * docs/grafana/trustbridge-overview.json in Prometheus text exposition format.
- *
- * Only numeric configuration values are exposed; no secrets, tokens, or
- * sensitive addresses are ever included.
+ * Enforces a cardinality budget across a batch of label value sets.
+ * Returns issues for any label name whose distinct value count exceeds
+ * MAX_LABEL_CARDINALITY.
  */
-export function renderTrustbridgeConfigGauges(
-  input: TrustbridgeConfigGaugeInput = {}
-): string {
-  const gauges: Array<{ name: string; help: string; value: number }> = [
-    {
-      name: "trustbridge_config_circuit_breaker_failure_threshold",
-      help: "Configured circuit breaker failure threshold",
-      value: toConfigNumber(input.circuitBreakerFailureThreshold),
-    },
-    {
-      name: "trustbridge_config_circuit_breaker_recovery_ms",
-      help: "Configured circuit breaker recovery window in milliseconds",
-      value: toConfigNumber(input.circuitBreakerRecoveryMs),
-    },
-    {
-      name: "trustbridge_config_rate_limit_max_requests",
-      help: "Configured rate limit maximum requests per window",
-      value: toConfigNumber(input.rateLimitMaxRequests),
-    },
-    {
-      name: "trustbridge_config_rate_limit_window_ms",
-      help: "Configured rate limit window in milliseconds",
-      value: toConfigNumber(input.rateLimitWindowMs),
-    },
-    {
-      name: "trustbridge_config_soroban_contract_configured",
-      help: "Whether a Soroban contract is configured (1 = yes, 0 = no)",
-      value: toConfigBoolean(input.sorobanContractConfigured),
-    },
-    {
-      name: "trustbridge_config_stale_csv_max_age_ms",
-      help: "Configured maximum age for stale CSV data in milliseconds",
-      value: toConfigNumber(input.staleCsvMaxAgeMs),
-    },
-  ];
-
-  const lines: string[] = [];
-  for (const gauge of gauges) {
-    lines.push(`# HELP ${gauge.name} ${gauge.help}`);
-    lines.push(`# TYPE ${gauge.name} gauge`);
-    lines.push(`${gauge.name} ${gauge.value}`);
+export function validateLabelCardinality(
+  labelSets: Array<Record<string, string>>
+): MetricValidationIssue[] {
+  const valuesByName = new Map<string, Set<string>>();
+  for (const labels of labelSets) {
+    for (const [labelName, labelValue] of Object.entries(labels)) {
+      let set = valuesByName.get(labelName);
+      if (!set) {
+        set = new Set<string>();
+        valuesByName.set(labelName, set);
+      }
+      set.add(labelValue);
+    }
   }
-  return lines.join("\n") + "\n";
+
+  const issues: MetricValidationIssue[] = [];
+  for (const [labelName, values] of Array.from(valuesByName.entries())) {
+    if (values.size > MAX_LABEL_CARDINALITY) {
+      issues.push({
+        code: "LABEL_CARDINALITY_EXCEEDED",
+        message: `Label "${labelName}" has ${values.size} distinct values, exceeding limit of ${MAX_LABEL_CARDINALITY}`,
+        field: "label",
+        name: labelName,
+      });
+    }
+  }
+  return issues;
 }
