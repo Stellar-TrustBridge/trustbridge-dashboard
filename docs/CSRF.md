@@ -64,6 +64,7 @@ Every mutating route handler under `src/app/api/` calls `assertSameOrigin` from 
 | `/api/contributors/[id]/notes` | PATCH | Yes (`assertSameOrigin`) | — (Origin/Referer only) | Maintainer | — |
 | `/api/contributors/queue/status` | GET | No (read-only) | — | Maintainer | — |
 | `/api/contributors/queue/jobs/[jobId]` | GET | No (read-only) | — | Maintainer | — |
+| `/api/contributors/queue/dlq/[jobId]/retry` | POST | Yes (`assertSameOrigin`) | — (Origin/Referer only) | Maintainer | Gated by the `dlq_retry` feature flag |
 | `/api/contributors/queue/progress` | GET | No (Server-Sent Events) | — | Maintainer | — |
 | `/api/audit` | GET | No (read-only) | — | Maintainer | — |
 | `/api/stats` | GET | No (read-only) | — | Publicly cached | — |
