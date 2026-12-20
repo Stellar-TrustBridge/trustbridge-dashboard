@@ -37,7 +37,7 @@ export function NotificationBell() {
   const popoverId = React.useId();
 
   // Fetch notifications with lightweight 30s background polling
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError } = useQuery({
     queryKey: NOTIFICATIONS_QUERY_KEY,
     queryFn: async (): Promise<NotificationsApiResponse> => {
       const res = await fetch("/api/notifications");
@@ -198,6 +198,10 @@ export function NotificationBell() {
                 <Loader2 className="h-5 w-5 animate-spin mr-2" aria-hidden="true" />
                 <span className="text-xs">Loading notifications...</span>
               </div>
+            ) : isError && !data ? (
+              <p role="alert" className="p-6 text-center text-xs text-destructive">
+                Could not load notifications. Check your connection and try again.
+              </p>
             ) : notifications.length === 0 ? (
               <div className="flex flex-col items-center justify-center p-8 text-center text-muted-foreground">
                 <Inbox className="h-8 w-8 mb-2 opacity-50" aria-hidden="true" />
