@@ -6,6 +6,7 @@ import {
   interceptApi,
   mockContributorSession,
   mockMaintainerSession,
+  signInWithSessionCookie,
 } from "./helpers";
 
 // ── Fixture data ──────────────────────────────────────────────────────────
@@ -358,65 +359,53 @@ test.describe("Maintainer dashboard — contributor table", () => {
   });
 });
 
-// ── DLQ / queue retry journey (issue: E2E coverage for DLQ page) ──────────
-
-const dlqQueueFixture = {
-  items: [
-    {
-      id: "dlq-1",
-      jobType: "payout",
-      status: "failed",
-      attempts: 3,
-      lastError: "tx_bad_seq",
-      createdAt: new Date().toISOString(),
-      retryable: true,
-    },
-  ],
-  total: 1,
-};
-
-const dlqEmptyFixture = { items: [], total: 0 };
+// ── DLQ / queue listing ───────────────────────────────────────────────────
+//
+// The retry flow itself is covered by tests/e2e/dlq-retry.spec.ts.
 
 test.describe("Maintainer queue / DLQ journey", () => {
+  test.beforeEach(async ({ context, page }) => {
+    await signInWithSessionCookie(context, { isMaintainer: true });
+    await mockMaintainerSession(page);
+    await interceptApi(page, "**/api/soroban/outbox/dlq", {
+      items: [],
+      count: 0,
+    });
+  });
+
   test("maintainer can load /dashboard/queue and see failed jobs", async ({
     page,
   }) => {
-    await mockMaintainerSession(page);
-    await interceptApi(page, "**/api/contributors/queue/dlq**", dlqQueueFixture);
+    await interceptApi(page, "**/api/contributors/queue/dlq", {
+      jobs: [
+        {
+          id: "dlq-1",
+          type: "recheck.batch",
+          status: "failed",
+          attempts: 3,
+          error: "tx_bad_seq",
+          createdAt: new Date().toISOString(),
+          startedAt: null,
+          completedAt: new Date().toISOString(),
+        },
+      ],
+      count: 1,
+    });
     await page.goto("/dashboard/queue");
     await expect(page.getByText("tx_bad_seq")).toBeVisible();
-    await expect(page.getByRole("button", { name: /retry/i }).first()).toBeEnabled();
+    await expect(page.getByTestId("retry-job-dlq-1")).toBeEnabled();
   });
 
   test("empty DLQ renders an empty state without retry actions", async ({
     page,
   }) => {
-    await mockMaintainerSession(page);
-    await interceptApi(page, "**/api/contributors/queue/dlq**", dlqEmptyFixture);
-    await page.goto("/dashboard/queue");
-    await expect(page.getByText(/no (failed|dead|queued)/i).first()).toBeVisible();
-    await expect(page.getByRole("button", { name: /retry/i })).toHaveCount(0);
-  });
-
-  test("retry action succeeds on the happy path", async ({ page }) => {
-    await mockMaintainerSession(page);
-    await interceptApi(page, "**/api/contributors/queue/dlq**", dlqQueueFixture);
-    let retried = false;
-    await page.route("**/api/contributors/queue/dlq/**", async (route) => {
-      if (route.request().method() === "POST") {
-        retried = true;
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ ok: true }),
-        });
-        return;
-      }
-      await route.fallback();
+    await interceptApi(page, "**/api/contributors/queue/dlq", {
+      jobs: [],
+      count: 0,
     });
     await page.goto("/dashboard/queue");
-    await page.getByRole("button", { name: /retry/i }).first().click();
-    await expect.poll(() => retried).toBe(true);
+    await expect(page.getByTestId("dlq-empty")).toBeVisible();
+    await expect(page.getByRole("button", { name: /retry/i })).toHaveCount(0);
   });
 });
 
