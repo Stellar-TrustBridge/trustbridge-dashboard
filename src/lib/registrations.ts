@@ -248,27 +248,29 @@ async function recheckRegistration(
 ): Promise<RecheckOutcome> {
   const previousReadiness = readinessOf(registration);
 
-  const check = await checkStellarAddress(registration.stellarAddress);
+  const result = await checkStellarAddress(registration.stellarAddress);
 
   const updated = await prisma.registration.update({
     where: { id: registration.id },
     data: {
-      funded: check.funded,
-      trustlineReady: check.trustlineReady,
-      trustlineAuthorized: check.trustlineAuthorized,
-      xlmBalance: check.xlmBalance,
-      spendableXlmBalance: check.spendableXlmBalance,
-      usdcBalance: check.usdcBalance,
+      funded: result.funded,
+      trustlineReady: result.trustline,
+      trustlineAuthorized: result.trustline_authorized,
+      xlmBalance: result.xlm_balance,
+      spendableXlmBalance: result.spendable_xlm_balance,
+      usdcBalance: result.usdc_balance,
+      horizonLatencyMs: result.horizon_latency_ms,
       lastCheckedAt: new Date(),
-      horizonLatencyMs: check.latencyMs ?? null,
     },
   });
 
-  // Readiness data changed — evict the cached dashboard stats so the next
-  // `/api/stats` read reflects the fresh state immediately.
-  invalidateDashboardStatsCache();
-
   const newReadiness = readinessOf(updated);
+
+  // Any readiness change invalidates the cached aggregate stats so the next
+  // call to getDashboardStats() reflects the fresh DB state.
+  if (previousReadiness !== newReadiness) {
+    invalidateDashboardStatsCache();
+  }
 
   return {
     registration: updated,
@@ -279,4 +281,125 @@ async function recheckRegistration(
       changed: previousReadiness !== newReadiness,
     },
   };
+}
+
+export interface RefreshAllError {
+  registrationId: string;
+  message: string;
+}
+
+export interface RefreshAllSummary {
+  refreshed: number;
+  changed: number;
+  diffs: ReadinessDiff[];
+  errors: RefreshAllError[];
+}
+
+export interface RecheckProgressItem {
+  registrationId: string;
+  error?: string;
+}
+
+/**
+ * Number of registrations rechecked concurrently by `refreshAllContributors`.
+ * Bounded so a large contributor base can't fan out into an unbounded burst
+ * of simultaneous Horizon requests (see docs/HORIZON_RETRY_NOTES.md).
+ */
+function getBatchConcurrency(): number {
+  const parsed = Number.parseInt(
+    process.env.HORIZON_BATCH_CONCURRENCY ?? "5",
+    10
+  );
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 5;
+}
+
+/**
+ * Run `recheckRegistration` over every row with bounded concurrency. A single
+ * registration's failure (e.g. a transient DB error — Horizon errors are
+ * already caught inside `checkStellarAddress`) is recorded and skipped
+ * rather than rejecting the whole batch, so one bad row can't lose the
+ * results already computed for everyone else.
+ */
+async function recheckAllWithConcurrency(
+  registrations: Registration[],
+  concurrency: number,
+  onProgress?: (item: RecheckProgressItem) => void | Promise<void>
+): Promise<{ diffs: ReadinessDiff[]; errors: RefreshAllError[] }> {
+  const diffs: ReadinessDiff[] = [];
+  const errors: RefreshAllError[] = [];
+  const queue = [...registrations];
+
+  async function worker() {
+    while (queue.length > 0) {
+      const registration = queue.shift();
+      if (!registration) break;
+
+      let failure: string | undefined;
+      try {
+        const { diff } = await recheckRegistration(registration);
+        diffs.push(diff);
+      } catch (error) {
+        failure = error instanceof Error ? error.message : 'Unknown error';
+        errors.push({ registrationId: registration.id, message: failure });
+      }
+      await onProgress?.({ registrationId: registration.id, error: failure });
+    }
+  }
+
+  const workers = Array.from(
+    { length: Math.min(concurrency, registrations.length) },
+    () => worker()
+  );
+  await Promise.all(workers);
+
+  return { diffs, errors };
+}
+
+export async function refreshAllContributors(
+  onProgress?: (item: RecheckProgressItem) => void | Promise<void>
+): Promise<RefreshAllSummary> {
+  const registrations = await prisma.registration.findMany({
+    where: { deletedAt: null },
+  });
+
+  const { diffs, errors } = await recheckAllWithConcurrency(
+    registrations,
+    getBatchConcurrency(),
+    onProgress
+  );
+
+  return {
+    refreshed: diffs.length,
+    changed: diffs.filter((diff) => diff.changed).length,
+    diffs,
+    errors,
+  };
+}
+
+export interface RefreshContributorResult {
+  contributor: ContributorRow;
+  diff: ReadinessDiff;
+}
+
+/**
+ * Re-check a single contributor by registration id. Returns the refreshed
+ * contributor row plus the before/after readiness diff, or `null` when no
+ * registration matches.
+ */
+export async function refreshContributor(
+  id: string
+): Promise<RefreshContributorResult | null> {
+  const registration = await prisma.registration.findFirst({
+    where: { id, deletedAt: null },
+  });
+  if (!registration) return null;
+
+  const { diff } = await recheckRegistration(registration);
+
+  const updated = await prisma.registration.findFirst({
+    where: { id, deletedAt: null },
+    include: { user: { select: { githubUsername: true } } },
+  });
+
+  return updated ? { contributor: toContributorRow(updated), diff } : null;
 }
