@@ -3,6 +3,8 @@ import "../src/app/globals.css";
 
 const preview: Preview = {
   parameters: {
+    // Components use next/link and next/navigation from the App Router.
+    nextjs: { appDirectory: true },
     actions: { argTypesRegex: "^on[A-Z].*" },
     controls: {
       matchers: {
