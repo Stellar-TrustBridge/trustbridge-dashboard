@@ -63,6 +63,39 @@ npx vitest run src/lib/visual-regression-baselines.test.ts
 - `MISSING_DOC_BASELINE` — a catalog snapshot is missing from `docs/VISUAL_REGRESSION.md`
 - `MISSING_SPEC_COVERAGE` — a catalog snapshot is missing from `tests/e2e/visual.spec.ts`
 
+### Component stories (Storybook)
+These components have stories but no pixel baselines. Use the stories to review
+visual changes by eye, in every state, without a database or Horizon.
+
+| Story group | Component | States |
+|---|---|---|
+| Recovery | `DlqPanel` | Populated, empty, loading, forbidden, network error. Read-only, so it has no confirm dialog; the retry dialog is on `/dashboard/queue` (see [E2E_TESTING.md](./E2E_TESTING.md#dead-letter-retry-flow-958)) |
+| Recovery | `SorobanOutboxDeadLetterPanel` | Populated, empty, loading, load error, confirm dialog, replay succeeded / forbidden / network error |
+| Recovery | `RestorePanel` | Populated, empty, loading, load error, confirm dialog, restore succeeded / not found / network error |
+| Onboarding | `AddressInput` | Empty, valid, missing trustline, invalid, muxed, loading, rate limited, network error, disabled |
+| Onboarding | `AddressQr` | Valid, loading, encoding failed. Invalid and muxed addresses render nothing by design |
+| Onboarding | `FreighterProofCard` | Not detected, detected, address not ready, signing, signed, rejected, copy failed |
+| Onboarding | `TrustlineGuidancePanel` | Not started, in progress, complete, saving, and the Freighter, LOBSTR and xBull link variants |
+| Navigation | `Header` | Signed out, contributor, single-org and multi-org maintainer, keyboard-only, mobile drawer by keyboard |
+| Navigation | `NotificationBell` | Signed out, unread, empty, loading, load error, network error, keyboard-only |
+| Navigation | `OrgSwitcher` | Multi-org closed / open, switching, switch forbidden / network error, keyboard-only. Single-org, contributor and signed-out render nothing |
+| Navigation | `SessionPanel` | Contributor, maintainer, loading, session expired, network error, keyboard-only. Never rendered signed out |
+
+```bash
+npm run storybook                                      # browse on :6006
+npm run build-storybook                                # static build
+npx vitest run src/stories/stories.a11y.test.tsx       # checks; part of `npm test`
+```
+
+`stories.a11y.test.tsx` runs each story's `play` function and then scans it
+with axe for WCAG 2.1 A/AA. axe cannot compute `color-contrast` in jsdom. Use
+the Accessibility panel in Storybook for that, alongside the
+[contrast gate](#automated-wcag-contrast-gate-status-chips).
+
+To add a story, mock the network with `mockApi()` and the session with
+`parameters.session` (both in `src/stories/support.tsx`), and add the file to
+the list in `stories.a11y.test.tsx`. An unmocked request fails the story.
+
 ## Running Visual Tests
 
 Run the full visual suite:
