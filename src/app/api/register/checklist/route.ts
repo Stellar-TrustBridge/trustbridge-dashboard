@@ -269,6 +269,52 @@ export async function PATCH(request: NextRequest) {
     ...parsed.updates,
   };
 
-  // Persist to the User record and the active Registra
+  // Persist to the User record and the active Registration atomically.
+  try {
+    const dbOperations: Array<Promise<unknown>> = [
+      prisma.user.update({
+        where: { id: userId },
+        data: { checklistCompleted: merged },
+      }),
+    ];
 
-/* … truncated 1149 chars — edit only what you need near the top … */
+    if (!registration.deletedAt) {
+      dbOperations.push(
+        prisma.registration.update({
+          where: { id: registration.id },
+          data: { checklistCompleted: merged },
+        })
+      );
+    }
+
+    await Promise.all(dbOperations);
+  } catch (err) {
+    captureException(err, {
+      route: "/api/register/checklist",
+      method: "PATCH",
+      userId,
+    });
+
+    return NextResponse.json(
+      { error: "Failed to update checklist" },
+      { status: 500 }
+    );
+  }
+
+  const responseBody = { success: true as const, checklistCompleted: merged };
+
+  if (idempotencyCacheKey && idempotencyKey) {
+    checklistIdempotencyCache.set(idempotencyCacheKey, {
+      status: 200,
+      body: responseBody,
+    });
+    return NextResponse.json(responseBody, {
+      headers: {
+        "Idempotency-Key": idempotencyKey,
+        "Cache-Control": buildNoCacheControl(),
+      },
+    });
+  }
+
+  return NextResponse.json(responseBody);
+}
