@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { BADGE_KEY_ID_HEADER, verifyBadgeSignature } from "@/lib/badge-signing";
+import { verifyBadgeSignature } from "@/lib/badge-signing";
 import { renderBadgeSvg } from "@/lib/badge-svg";
 import { canonicalizeGithubUsername } from "@/lib/github-username";
 import { prisma } from "@/lib/prisma";
@@ -112,7 +112,6 @@ export async function GET(
       "Cache-Control": "public, max-age=300, s-maxage=300, stale-while-revalidate=600",
       "X-Content-Type-Options": "nosniff",
       Vary: "Accept-Encoding",
-      [BADGE_KEY_ID_HEADER]: getBadgeSigningKeyId(),
     },
   });
 }
