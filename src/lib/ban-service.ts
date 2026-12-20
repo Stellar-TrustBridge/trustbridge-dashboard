@@ -289,32 +289,21 @@ export async function banContributor({
   actorId: string;
   actorLogin?: string | null;
   locale?: string;
-}): Promise<{ banned: boolean; githubUsername: string }> {
-  const normalizedUsername = (githubUsername ?? "").trim().toLowerCase();
-  const normalizedReason = (reason ?? "").trim();
-  const normalizedActorLogin = normalizeActorLogin(actorLogin);
+}) {
+  const normalizedUsername = githubUsername.trim().toLowerCase();
+  const trimmedReason = reason.trim();
+  const login = normalizeActorLogin(actorLogin);
 
-  if (normalizedUsername === "") {
-    throw new BanServiceError(
-      "REASON_REQUIRED",
-      "A GitHub handle is required to ban a contributor."
-    );
-  }
-  if (normalizedReason === "") {
+  if (!trimmedReason) {
     throw new BanServiceError(
       "REASON_REQUIRED",
       "A reason is required to ban a contributor."
     );
   }
+  assertNotSelfModeration(normalizedUsername, actorId, login, "ban");
 
-  assertNotSelfModeration(
-    normalizedUsername,
-    actorId,
-    normalizedActorLogin,
-    "ban"
-  );
-
-  const existing = await prisma.bannedContributor.findFirst({
+  // Update existing user if present
+  const user = await prisma.user.findFirst({
     where: {
       githubUsername: {
         equals: normalizedUsername,
@@ -323,96 +312,151 @@ export async function banContributor({
     },
   });
 
-  if (!existing) {
-    await prisma.bannedContributor.create({
-      data: {
+  if (user && user.id === actorId) {
+    throw new BanServiceError(
+      "SELF_BAN_FORBIDDEN",
+      "Maintainers cannot ban their own account."
+    );
+  }
+
+  // Atomic multi-step write: user flag + persistent ban row move together so a
+  // concurrent unban cannot observe a half-applied ban (issue #660).
+  await prisma.$transaction([
+    ...(user
+      ? [
+          prisma.user.update({
+            where: { id: user.id },
+            data: {
+              banned: true,
+              bannedAt: new Date(),
+              banReason: trimmedReason,
+              bannedById: actorId,
+            },
+          }),
+        ]
+      : []),
+    prisma.bannedContributor.upsert({
+      where: { githubUsername: normalizedUsername },
+      create: {
         githubUsername: normalizedUsername,
-        reason: normalizedReason,
-        bannedBy: actorId,
+        reason: trimmedReason,
+        bannedById: actorId,
       },
-    });
-  }
-
-  await prisma.user.updateMany({
-    where: {
-      githubUsername: {
-        equals: normalizedUsername,
-        mode: "insensitive",
+      update: {
+        reason: trimmedReason,
+        bannedById: actorId,
       },
-    },
-    data: {
-      banned: true,
-      banReason: normalizedReason,
-      bannedAt: new Date(),
-    },
-  });
+    }),
+  ]);
 
+  // Log audit event
   await recordAuditLog({
-    action: "BAN_CONTRIBUTOR",
+    action: "contributor.banned",
     actorId,
-    targetType: "githubUsername",
-    targetId: normalizedUsername,
-    metadata: { reason: normalizedReason },
+    actorLogin: actorLogin ?? null,
+    targetId: user?.id ?? null,
+    targetLabel: normalizedUsername,
+    metadata: {
+      reason: trimmedReason,
+      githubUsername: normalizedUsername,
+    },
   });
 
-  try {
-    const email = buildBanEmail({
-      githubUsername: normalizedUsername,
-      reason: normalizedReason,
-      locale,
-    });
-    await sendEmailNotification(email);
-  } catch (error) {
-    console.error("Failed to send ban notification email:", error);
+  let emailSent = false;
+  if (user?.email) {
+    try {
+      const template = buildBanEmail({
+        githubUsername: normalizedUsername,
+        reason: trimmedReason,
+        locale,
+      });
+      emailSent = await sendEmailNotification({ to: user.email, ...template });
+    } catch (error) {
+      console.error("Failed to build or send contributor ban notice:", error);
+    }
   }
 
-  return { banned: true, githubUsername: normalizedUsername };
+  return {
+    success: true,
+    githubUsername: normalizedUsername,
+    reason: trimmedReason,
+    emailSent,
+  };
 }
 
 /**
- * Bulk ban (issue #780). Rejects empty or oversized batches before any write
- * so a partial privileged state is never left behind. Each newly banned handle
- * writes its own audit entry via `banContributor`.
+ * Unbans a contributor by GitHub handle.
  */
-export async function bulkBanContributors({
-  githubUsernames,
-  reason,
+export async function unbanContributor({
+  githubUsername,
   actorId,
   actorLogin,
-  locale,
+  reason,
 }: {
-  githubUsernames: readonly string[];
-  reason: string;
+  githubUsername: string;
   actorId: string;
   actorLogin?: string | null;
-  locale?: string;
-}): Promise<{ banned: string[]; skipped: number }> {
-  if (!Array.isArray(githubUsernames) || githubUsernames.length === 0) {
+  reason?: string;
+}) {
+  const normalizedUsername = githubUsername.trim().toLowerCase();
+  const login = normalizeActorLogin(actorLogin);
+
+  assertNotSelfModeration(normalizedUsername, actorId, login, "unban");
+
+  const user = await prisma.user.findFirst({
+    where: {
+      githubUsername: {
+        equals: normalizedUsername,
+        mode: "insensitive",
+      },
+    },
+  });
+
+  if (user && user.id === actorId) {
     throw new BanServiceError(
-      "EMPTY_BULK_BAN",
-      "At least one GitHub handle is required for a bulk ban."
+      "SELF_UNBAN_FORBIDDEN",
+      "Maintainers cannot unban their own account."
     );
   }
-  if (githubUsernames.length > BULK_BAN_MAX_HANDLES) {
-    throw new BanServiceError(
-      "BULK_BAN_TOO_LARGE",
-      `Bulk ban accepts at most ${BULK_BAN_MAX_HANDLES} handles per request.`
-    );
-  }
 
-  const { handles, skipped } = normalizeBulkHandles(githubUsernames);
-  const banned: string[] = [];
+  await prisma.$transaction([
+    ...(user
+      ? [
+          prisma.user.update({
+            where: { id: user.id },
+            data: {
+              banned: false,
+              bannedAt: null,
+              banReason: null,
+              bannedById: null,
+            },
+          }),
+        ]
+      : []),
+    prisma.bannedContributor.deleteMany({
+      where: {
+        githubUsername: {
+          equals: normalizedUsername,
+          mode: "insensitive",
+        },
+      },
+    }),
+  ]);
 
-  for (const githubUsername of handles) {
-    await banContributor({
-      githubUsername,
-      reason,
-      actorId,
-      actorLogin,
-      locale,
-    });
-    banned.push(githubUsername);
-  }
+  await recordAuditLog({
+    action: "contributor.unbanned",
+    actorId,
+    actorLogin: actorLogin ?? null,
+    targetId: user?.id ?? null,
+    targetLabel: normalizedUsername,
+    metadata: {
+      reason: reason?.trim() || null,
+      githubUsername: normalizedUsername,
+    },
+  });
 
-  return { banned, skipped };
+  return {
+    success: true,
+    githubUsername: normalizedUsername,
+  };
 }
