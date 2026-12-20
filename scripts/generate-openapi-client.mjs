@@ -223,6 +223,49 @@ function generateTypes(spec) {
       if (paramObj.length > 0) {
         lines.push(
           `  return request<'${method.toUpperCase()}'>('${method.toUpperCase()}', '${path}', {`
-  
+        );
+        lines.push(
+          `    params: { ${paramObj.map((p) => `${p}: ${p}`).join(", ")} },`
+        );
+        if (method === "post") lines.push(`    body,`);
+        lines.push(`  });`);
+      } else if (method === "post") {
+        lines.push(
+          `  return request<'POST'>('POST', '${path}', { body });`
+        );
+      } else {
+        lines.push(
+          `  return request<'GET'>('GET', '${path}');`
+        );
+      }
 
-/* … truncated 1222 chars — edit only what you need near the top … */
+      lines.push("}");
+      lines.push("");
+    }
+  }
+
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------
+async function main() {
+  console.log("Loading OpenAPI spec...");
+  const spec = await loadSpec();
+  console.log(`  Found ${Object.keys(spec.paths || {}).length} paths`);
+
+  console.log("Generating TypeScript client...");
+  const code = generateTypes(spec);
+
+  mkdirSync(dirname(OUTPUT), { recursive: true });
+  writeFileSync(OUTPUT, code, "utf-8");
+  console.log(`  Written to ${OUTPUT}`);
+
+  console.log("Done.");
+}
+
+main().catch((err) => {
+  console.error("Failed to generate API client:", err);
+  process.exit(1);
+});

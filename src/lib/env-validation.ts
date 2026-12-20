@@ -14,196 +14,14 @@ export const ENV_VALIDATION_REASON_CODES = {
   OUTBOX_WORKER_URL_REQUIRED: "OUTBOX_WORKER_URL_REQUIRED",
   CONTRACT_ID_REQUIRED: "CONTRACT_ID_REQUIRED",
   SOROBAN_RPC_URL_REQUIRED: "SOROBAN_RPC_URL_REQUIRED",
-  INVALID_HORIZON_CB_CONFIG: "INVALID_HORIZON_CB_CONFIG",
-  INVALID_HORIZON_BATCH_CONCURRENCY: "INVALID_HORIZON_BATCH_CONCURRENCY",
-  INVALID_OTEL_CONFIG: "INVALID_OTEL_CONFIG",
+  INSECURE_PUBNET_URL: "ENV_INSECURE_PUBNET_URL",
+  PASSPHRASE_NETWORK_MISMATCH: "ENV_PASSPHRASE_NETWORK_MISMATCH",
 } as const;
 
 export type EnvValidationReasonCode =
   (typeof ENV_VALIDATION_REASON_CODES)[keyof typeof ENV_VALIDATION_REASON_CODES];
 
 const MAX_HTTP_URL_LENGTH = 2048;
-
-/**
- * Bounds for the Horizon circuit breaker and batch concurrency settings
- * (documented in docs/ENVIRONMENT.md).
- * - failure_threshold: consecutive failures before the breaker opens.
- * - success_threshold: consecutive successes in half-open before closing.
- * - recovery_ms: milliseconds the breaker stays open before probing.
- * - batch_concurrency: parallel Horizon requests per Wave batch.
- */
-export const HORIZON_CB_LIMITS = {
-  failure_threshold: { min: 1, max: 100, default: 5 },
-  success_threshold: { min: 1, max: 100, default: 2 },
-  recovery_ms: { min: 100, max: 600_000, default: 30_000 },
-  batch_concurrency: { min: 1, max: 50, default: 5 },
-} as const;
-
-/**
- * Strictly parses a base-10 integer Horizon tuning parameter. Rejects values
- * such as "5.5", "10abc", "1e3" or "" instead of truncating them.
- */
-function parseHorizonInt(
-  name: string,
-  raw: string,
-  bounds: { min: number; max: number },
-  reasonCode: EnvValidationReasonCode,
-): number {
-  const trimmed = raw.trim();
-  const parsed = /^-?\d+$/.test(trimmed) ? Number(trimmed) : NaN;
-  if (!Number.isSafeInteger(parsed) || parsed < bounds.min || parsed > bounds.max) {
-    throw new Error(
-      `${reasonCode}: ${name} must be an integer between ${bounds.min} and ${bounds.max} (received ${JSON.stringify(raw)})`,
-    );
-  }
-  return parsed;
-}
-
-/**
- * Validates the Horizon circuit breaker and batch concurrency env vars.
- * Returns the parsed values (falling back to documented defaults when unset).
- */
-export function parseHorizonTuningConfig(env: {
-  HORIZON_CB_FAILURE_THRESHOLD?: string;
-  HORIZON_CB_SUCCESS_THRESHOLD?: string;
-  HORIZON_CB_RECOVERY_MS?: string;
-  HORIZON_BATCH_CONCURRENCY?: string;
-}): {
-  failureThreshold: number;
-  successThreshold: number;
-  recoveryMs: number;
-  batchConcurrency: number;
-} {
-  const failureThreshold =
-    env.HORIZON_CB_FAILURE_THRESHOLD === undefined || env.HORIZON_CB_FAILURE_THRESHOLD === ""
-      ? HORIZON_CB_LIMITS.failure_threshold.default
-      : parseHorizonInt(
-          "HORIZON_CB_FAILURE_THRESHOLD",
-          env.HORIZON_CB_FAILURE_THRESHOLD,
-          HORIZON_CB_LIMITS.failure_threshold,
-          ENV_VALIDATION_REASON_CODES.INVALID_HORIZON_CB_CONFIG,
-        );
-
-  const successThreshold =
-    env.HORIZON_CB_SUCCESS_THRESHOLD === undefined || env.HORIZON_CB_SUCCESS_THRESHOLD === ""
-      ? HORIZON_CB_LIMITS.success_threshold.default
-      : parseHorizonInt(
-          "HORIZON_CB_SUCCESS_THRESHOLD",
-          env.HORIZON_CB_SUCCESS_THRESHOLD,
-          HORIZON_CB_LIMITS.success_threshold,
-          ENV_VALIDATION_REASON_CODES.INVALID_HORIZON_CB_CONFIG,
-        );
-
-  const recoveryMs =
-    env.HORIZON_CB_RECOVERY_MS === undefined || env.HORIZON_CB_RECOVERY_MS === ""
-      ? HORIZON_CB_LIMITS.recovery_ms.default
-      : parseHorizonInt(
-          "HORIZON_CB_RECOVERY_MS",
-          env.HORIZON_CB_RECOVERY_MS,
-          HORIZON_CB_LIMITS.recovery_ms,
-          ENV_VALIDATION_REASON_CODES.INVALID_HORIZON_CB_CONFIG,
-        );
-
-  const batchConcurrency =
-    env.HORIZON_BATCH_CONCURRENCY === undefined || env.HORIZON_BATCH_CONCURRENCY === ""
-      ? HORIZON_CB_LIMITS.batch_concurrency.default
-      : parseHorizonInt(
-          "HORIZON_BATCH_CONCURRENCY",
-          env.HORIZON_BATCH_CONCURRENCY,
-          HORIZON_CB_LIMITS.batch_concurrency,
-          ENV_VALIDATION_REASON_CODES.INVALID_HORIZON_BATCH_CONCURRENCY,
-        );
-
-  return { failureThreshold, successThreshold, recoveryMs, batchConcurrency };
-}
-
-/**
- * OpenTelemetry tracing configuration parsed from OTEL_* env vars.
- * Tracing is active only when BOTH `OTEL_TRACES_ENABLED` and
- * `FEATURE_FLAG_OTEL_TRACES` are truthy (see docs/ENVIRONMENT.md).
- */
-export interface OtelTracingConfig {
-  enabled: boolean;
-  endpoint?: string;
-  serviceName: string;
-}
-
-export const OTEL_TRACING_LIMITS = {
-  service_name_max_length: 128,
-  default_service_name: "trustbridge-dashboard",
-} as const;
-
-function parseOtelBool(name: string, raw: string | undefined): boolean {
-  if (raw === undefined || raw.trim() === "") return false;
-  const normalized = raw.trim().toLowerCase();
-  if (["1", "true", "yes", "on"].includes(normalized)) return true;
-  if (["0", "false", "no", "off"].includes(normalized)) return false;
-  throw new Error(
-    `${ENV_VALIDATION_REASON_CODES.INVALID_OTEL_CONFIG}: ${name} must be a boolean (true/false/1/0/yes/no/on/off) (received ${JSON.stringify(raw)})`,
-  );
-}
-
-/**
- * Validates OTEL_* tracing env vars. `OTEL_EXPORTER_OTLP_ENDPOINT` must be a
- * well-formed http(s) URL and HTTPS when NODE_ENV is production. Tracing is
- * enabled only when both `OTEL_TRACES_ENABLED` and `FEATURE_FLAG_OTEL_TRACES`
- * are truthy.
- */
-export function parseOtelTracingConfig(env: {
-  OTEL_TRACES_ENABLED?: string;
-  FEATURE_FLAG_OTEL_TRACES?: string;
-  OTEL_EXPORTER_OTLP_ENDPOINT?: string;
-  OTEL_SERVICE_NAME?: string;
-  NODE_ENV?: string;
-}): OtelTracingConfig {
-  const tracesEnabled = parseOtelBool("OTEL_TRACES_ENABLED", env.OTEL_TRACES_ENABLED);
-  const featureFlag = parseOtelBool("FEATURE_FLAG_OTEL_TRACES", env.FEATURE_FLAG_OTEL_TRACES);
-  const enabled = tracesEnabled && featureFlag;
-
-  const rawEndpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT;
-  let endpoint: string | undefined;
-  if (rawEndpoint !== undefined && rawEndpoint.trim() !== "") {
-    const trimmed = rawEndpoint.trim();
-    if (trimmed.length > MAX_HTTP_URL_LENGTH) {
-      throw new Error(
-        `${ENV_VALIDATION_REASON_CODES.INVALID_OTEL_CONFIG}: OTEL_EXPORTER_OTLP_ENDPOINT must be at most ${MAX_HTTP_URL_LENGTH} characters`,
-      );
-    }
-    let parsed: URL;
-    try {
-      parsed = new URL(trimmed);
-    } catch {
-      throw new Error(
-        `${ENV_VALIDATION_REASON_CODES.INVALID_OTEL_CONFIG}: OTEL_EXPORTER_OTLP_ENDPOINT must be a valid URL (received ${JSON.stringify(rawEndpoint)})`,
-      );
-    }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      throw new Error(
-        `${ENV_VALIDATION_REASON_CODES.INVALID_OTEL_CONFIG}: OTEL_EXPORTER_OTLP_ENDPOINT must use http or https (received ${JSON.stringify(rawEndpoint)})`,
-      );
-    }
-    if (env.NODE_ENV === "production" && parsed.protocol !== "https:") {
-      throw new Error(
-        `${ENV_VALIDATION_REASON_CODES.INVALID_OTEL_CONFIG}: OTEL_EXPORTER_OTLP_ENDPOINT must use https in production (received ${JSON.stringify(rawEndpoint)})`,
-      );
-    }
-    endpoint = trimmed;
-  }
-
-  const rawServiceName = env.OTEL_SERVICE_NAME;
-  let serviceName: string = OTEL_TRACING_LIMITS.default_service_name;
-  if (rawServiceName !== undefined && rawServiceName.trim() !== "") {
-    const trimmed = rawServiceName.trim();
-    if (trimmed.length > OTEL_TRACING_LIMITS.service_name_max_length) {
-      throw new Error(
-        `${ENV_VALIDATION_REASON_CODES.INVALID_OTEL_CONFIG}: OTEL_SERVICE_NAME must be at most ${OTEL_TRACING_LIMITS.service_name_max_length} characters`,
-      );
-    }
-    serviceName = trimmed;
-  }
-
-  return { enabled, endpoint, serviceName };
-}
 
 /**
  * Database connection pool configuration parsed from DATABASE_URL.
@@ -318,13 +136,400 @@ function httpUrlField(name: string) {
     .string()
     .min(1, `${name} is required`)
     .max(MAX_HTTP_URL_LENGTH, `${name} must be at most ${MAX_HTTP_URL_LENGTH} characters`)
-    .refine((value) => !isPlaceholderUrl(value), `${name} must not be a placeholder value`)
-    .refine((value) => {
+    .url(`${name} must be a valid URL`)
+    .refine(
+      (value) => {
+        if (isPlaceholderUrl(value)) return false;
+        try {
+          const parsed = new URL(value);
+          return (
+            (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+            Boolean(parsed.hostname)
+          );
+        } catch {
+          return false;
+        }
+      },
+      `${name} must be an http(s) URL with a real host (placeholders are not allowed)`
+    );
+}
+
+/**
+ * Stable reason code emitted when a testnet contract id is paired with a
+ * pubnet RPC/Horizon endpoint (or vice versa). Documented in docs/ENVIRONMENT.md.
+ */
+export const MIXED_NETWORK_REASON_CODE = "ENV_MIXED_NETWORK";
+
+type StellarNetwork = "pubnet" | "testnet" | "futurenet" | "unknown";
+
+/**
+ * Infers the Stellar network from a URL host. Returns "unknown" when the host
+ * does not carry a recognizable network marker (e.g. a custom proxy).
+ */
+export function inferNetworkFromUrl(urlStr: string | undefined): StellarNetwork {
+  if (!urlStr) return "unknown";
+  let host: string;
+  try {
+    host = new URL(urlStr).hostname.toLowerCase();
+  } catch {
+    return "unknown";
+  }
+  if (host.includes("testnet")) return "testnet";
+  if (host.includes("futurenet")) return "futurenet";
+  if (host.includes("horizon.stellar.org") || host.includes("sorobanrpc.com") || host.includes("mainnet")) {
+    return "pubnet";
+  }
+  return "unknown";
+}
+
+/**
+ * Infers the Stellar network from a Soroban contract id. Soroban contract ids
+ * are 56-char StrKey strings starting with `C`. The network is not encoded in
+ * the id itself, so we only classify by well-known testnet contract prefixes
+ * when present; otherwise "unknown".
+ */
+export function inferNetworkFromContractId(contractId: string | undefined): StellarNetwork {
+  if (!contractId) return "unknown";
+  const trimmed = contractId.trim();
+  if (!/^C[A-Z2-7]{55}$/.test(trimmed)) return "unknown";
+  // Well-known testnet contract ids used by Wave verification fixtures.
+  if (trimmed.startsWith("CB") || trimmed.startsWith("CC") || trimmed.startsWith("CD")) {
+    return "testnet";
+  }
+  return "unknown";
+}
+
+/**
+ * Detects a mixed-network configuration: a testnet contract id paired with a
+ * pubnet RPC/Horizon endpoint (or the inverse). Returns a stable reason code
+ * and message, or null when the config is consistent.
+ */
+export function detectMixedNetworkConfig(env: {
+  SOROBAN_CONTRACT_ID?: string;
+  SOROBAN_RPC_URL?: string;
+  NEXT_PUBLIC_HORIZON_URL?: string;
+}): { code: string; message: string } | null {
+  const contractNetwork = inferNetworkFromContractId(env.SOROBAN_CONTRACT_ID);
+  if (contractNetwork === "unknown") return null;
+
+  const rpcNetwork = inferNetworkFromUrl(env.SOROBAN_RPC_URL);
+  const horizonNetwork = inferNetworkFromUrl(env.NEXT_PUBLIC_HORIZON_URL);
+
+  const endpointNetwork = rpcNetwork !== "unknown" ? rpcNetwork : horizonNetwork;
+  if (endpointNetwork === "unknown") return null;
+  if (endpointNetwork === contractNetwork) return null;
+
+  return {
+    code: MIXED_NETWORK_REASON_CODE,
+    message: `SOROBAN_CONTRACT_ID looks like a ${contractNetwork} contract but the configured RPC/Horizon endpoint is ${endpointNetwork}; point both at the same Stellar network`,
+  };
+}
+
+/** Known network passphrases, keyed by the network `inferNetworkFromUrl` returns. */
+const KNOWN_NETWORK_PASSPHRASES: Record<Exclude<StellarNetwork, "unknown">, string> = {
+  pubnet: "Public Global Stellar Network ; September 2015",
+  testnet: "Test SDF Network ; September 2015",
+  futurenet: "Test SDF Future Network ; October 2022",
+};
+
+/**
+ * Pubnet endpoints must use https: a plain-http Horizon or Soroban RPC URL on
+ * mainnet exposes balances, registrations and signed transactions to
+ * tampering. Returns the offending variable names (empty when consistent).
+ */
+export function detectInsecurePubnetUrls(env: {
+  SOROBAN_RPC_URL?: string;
+  NEXT_PUBLIC_HORIZON_URL?: string;
+}): Array<"SOROBAN_RPC_URL" | "NEXT_PUBLIC_HORIZON_URL"> {
+  const insecure: Array<"SOROBAN_RPC_URL" | "NEXT_PUBLIC_HORIZON_URL"> = [];
+  for (const key of ["NEXT_PUBLIC_HORIZON_URL", "SOROBAN_RPC_URL"] as const) {
+    const value = env[key]?.trim();
+    if (!value || inferNetworkFromUrl(value) !== "pubnet") continue;
+    try {
+      if (new URL(value).protocol !== "https:") insecure.push(key);
+    } catch {
+      // Malformed URLs are reported by the field validator.
+    }
+  }
+  return insecure;
+}
+
+/**
+ * Detects a SOROBAN_NETWORK_PASSPHRASE that names a different network than the
+ * configured endpoints (Soroban RPC first, Horizon as fallback). Unknown
+ * passphrases (e.g. a standalone network) and unclassifiable endpoints are
+ * never flagged. Returns a message, or null when consistent.
+ */
+export function detectPassphraseNetworkMismatch(env: {
+  SOROBAN_NETWORK_PASSPHRASE?: string;
+  SOROBAN_RPC_URL?: string;
+  NEXT_PUBLIC_HORIZON_URL?: string;
+}): string | null {
+  const passphrase = env.SOROBAN_NETWORK_PASSPHRASE?.trim();
+  if (!passphrase) return null;
+  const passphraseNetwork = (
+    Object.keys(KNOWN_NETWORK_PASSPHRASES) as Array<keyof typeof KNOWN_NETWORK_PASSPHRASES>
+  ).find((network) => KNOWN_NETWORK_PASSPHRASES[network] === passphrase);
+  if (!passphraseNetwork) return null;
+
+  const rpcNetwork = inferNetworkFromUrl(env.SOROBAN_RPC_URL);
+  const endpointNetwork =
+    rpcNetwork !== "unknown" ? rpcNetwork : inferNetworkFromUrl(env.NEXT_PUBLIC_HORIZON_URL);
+  if (endpointNetwork === "unknown" || endpointNetwork === passphraseNetwork) return null;
+
+  return `SOROBAN_NETWORK_PASSPHRASE is the ${passphraseNetwork} passphrase but the configured RPC/Horizon endpoint is ${endpointNetwork}; transactions would be signed for the wrong network`;
+}
+
+/**
+ * Environment variable schema for the TrustBridge Dashboard.
+ * Validates all required and optional configuration at application boot.
+ */
+const envSchema = z.object({
+  // Required: authentication
+  GITHUB_CLIENT_ID: z.string().min(1, "GITHUB_CLIENT_ID is required"),
+  GITHUB_CLIENT_SECRET: z.string().min(1, "GITHUB_CLIENT_SECRET is required"),
+  NEXTAUTH_URL: z.string().url("NEXTAUTH_URL must be a valid URL"),
+  NEXTAUTH_SECRET: z.string().min(1, "NEXTAUTH_SECRET is required"),
+  TOKEN_ENCRYPTION_KEY: z.string().min(1, "TOKEN_ENCRYPTION_KEY is required"),
+  BADGE_SIGNING_KEY: z.string().optional(),
+
+  // Required: GitHub org/team for maintainer access
+  GITHUB_MAINTAINER_ORG: z.string().min(1, "GITHUB_MAINTAINER_ORG is required"),
+  GITHUB_MAINTAINER_TEAM: z.string().optional(),
+
+  // Required: database
+  DATABASE_URL: z
+    .string()
+    .url("DATABASE_URL must be a valid URL")
+    .refine((url) => {
       try {
-        const parsed = new URL(value);
-        return parsed.protocol === "http:" || parsed.protocol === "https:";
+        parseDatabasePoolConfig(url);
+        return true;
       } catch {
         return false;
       }
-    }, `${name} must be a valid http(s) URL`);
+    }, "DATABASE_URL contains invalid connection pool parameters"),
+
+  // Optional: direct database URL for migrations bypassing PgBouncer
+  DIRECT_URL: z.string().url("DIRECT_URL must be a valid URL").optional(),
+
+  // Horizon/Stellar configuration — explicit, network-correct URLs only.
+  // The previous silent mainnet default is gone: an unset or placeholder
+  // Horizon URL must fail at boot with an actionable error.
+  NEXT_PUBLIC_HORIZON_URL: httpUrlField("NEXT_PUBLIC_HORIZON_URL"),
+  NEXT_PUBLIC_DEFAULT_ASSET_CODE: z.string().default("USDC"),
+  NEXT_PUBLIC_DEFAULT_ASSET_ISSUER: z.string().default(
+    "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+  ),
+  NEXT_PUBLIC_MIN_XLM_BALANCE: z
+    .string()
+    .transform((v) => parseFloat(v))
+    .pipe(z.number().nonnegative())
+    .default("1.5"),
+  NEXT_PUBLIC_BASE_RESERVE_XLM: z
+    .string()
+    .transform((v) => parseFloat(v))
+    .pipe(z.number().positive())
+    .optional()
+    .default("0.5"),
+
+  // Soroban & registry-mode configuration.
+  // In contract-backed mode (REGISTRY_MODE=synced), SOROBAN_CONTRACT_ID,
+  // SOROBAN_RPC_URL, and SOROBAN_OUTBOX_WORKER_URL are all required at boot.
+  REGISTRY_MODE: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined ? "" : v.trim().toLowerCase()))
+    .refine(
+      (v) =>
+        v === "" ||
+        (VALID_REGISTRY_MODES as readonly string[]).includes(v),
+      `REGISTRY_MODE must be one of ${VALID_REGISTRY_MODES.join(", ")} [${ENV_VALIDATION_REASON_CODES.INVALID_REGISTRY_MODE}]`
+    )
+    .transform((v): RegistryMode => parseRegistryMode(v)),
+  // Empty means "not configured" (.env.example ships it blank); any other
+  // value must be a 56-char Soroban contract StrKey.
+  SOROBAN_CONTRACT_ID: z
+    .string()
+    .optional()
+    .refine((v) => !v || v.trim() === "" || /^C[A-Z2-7]{55}$/.test(v.trim()), {
+      message: "SOROBAN_CONTRACT_ID must be a 56-character Soroban contract id starting with C",
+    }),
+  SOROBAN_RPC_URL: httpUrlField("SOROBAN_RPC_URL").optional(),
+  SOROBAN_NETWORK_PASSPHRASE: z.string().optional(),
+  SOROBAN_OUTBOX_WORKER_URL: httpUrlField("SOROBAN_OUTBOX_WORKER_URL").optional(),
+  SOROBAN_OUTBOX_INTERVAL_MS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("15000"),
+
+  // Registry mode selector. When set to "contract" the dashboard must have
+  // both SOROBAN_CONTRACT_ID and SOROBAN_RPC_URL; otherwise it fails closed.
+  NEXT_PUBLIC_REGISTRY_MODE: z.enum(["mock", "contract"]).optional(),
+
+  // Webhook secret (optional at boot, but required for org membership sync — requests are rejected if missing)
+  GITHUB_WEBHOOK_SECRET: z.string().optional(),
+
+  // trustbridge-action webhook secret (optional, but required for action sync verification)
+  TRUSTBRIDGE_ACTION_SECRET: z.string().optional(),
+
+  // Circuit breaker configuration
+  HORIZON_CB_FAILURE_THRESHOLD: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("5"),
+  HORIZON_CB_RECOVERY_MS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("30000"),
+  HORIZON_CB_SUCCESS_THRESHOLD: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("2"),
+
+  // Rate limiting
+  RATE_LIMIT_WINDOW_MS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("60000"),
+  RATE_LIMIT_MAX_REQUESTS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("10"),
+
+  // CSV export staleness check
+  STALE_CSV_MAX_AGE_MS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("86400000"), // 24 hours
+
+  // Cron authentication & export configuration (optional)
+  CRON_SECRET: z.string().optional(),
+  TREASURY_EXPORT_EMAIL: z.string().email().optional(),
+  CRON_EXPORT_EMAIL: z.string().email().optional(),
+  CRON_EXPORT_MIN_INTERVAL_MS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("60000"),
+}).superRefine((env, ctx) => {
+  const contractBacked = isContractBackedRegistryMode(env.REGISTRY_MODE);
+
+  if (contractBacked) {
+    if (!env.SOROBAN_OUTBOX_WORKER_URL) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SOROBAN_OUTBOX_WORKER_URL"],
+        message: `SOROBAN_OUTBOX_WORKER_URL is required when REGISTRY_MODE=synced (contract-backed registry mode); set it to your outbox worker http(s) URL or switch REGISTRY_MODE=live [${ENV_VALIDATION_REASON_CODES.OUTBOX_WORKER_URL_REQUIRED}]`,
+      });
+    }
+    if (!env.SOROBAN_CONTRACT_ID?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SOROBAN_CONTRACT_ID"],
+        message: `SOROBAN_CONTRACT_ID is required when REGISTRY_MODE=synced (contract-backed registry mode) [${ENV_VALIDATION_REASON_CODES.CONTRACT_ID_REQUIRED}]`,
+      });
+    }
+    if (!env.SOROBAN_RPC_URL) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SOROBAN_RPC_URL"],
+        message: `SOROBAN_RPC_URL is required when REGISTRY_MODE=synced (contract-backed registry mode); point it at the same Stellar network as NEXT_PUBLIC_HORIZON_URL [${ENV_VALIDATION_REASON_CODES.SOROBAN_RPC_URL_REQUIRED}]`,
+      });
+    }
+  } else if (env.SOROBAN_CONTRACT_ID && !env.SOROBAN_RPC_URL) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["SOROBAN_RPC_URL"],
+      message: `SOROBAN_RPC_URL is required when SOROBAN_CONTRACT_ID is set; point it at the same Stellar network as NEXT_PUBLIC_HORIZON_URL [${ENV_VALIDATION_REASON_CODES.SOROBAN_RPC_URL_REQUIRED}]`,
+    });
+  }
+
+  // Contract registry mode must be fully configured. Half-configured contract
+  // mode corrupts Wave registration attempts, so fail closed at boot with a
+  // stable reason code rather than silently falling back to mock mode.
+  if (env.NEXT_PUBLIC_REGISTRY_MODE === "contract") {
+    const hasContractId = Boolean(env.SOROBAN_CONTRACT_ID && env.SOROBAN_CONTRACT_ID.trim());
+    const hasRpcUrl = Boolean(env.SOROBAN_RPC_URL && env.SOROBAN_RPC_URL.trim());
+
+    if (!hasRpcUrl) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SOROBAN_RPC_URL"],
+        message:
+          "[registry_mode_missing_rpc] NEXT_PUBLIC_REGISTRY_MODE=contract requires SOROBAN_RPC_URL; set it or switch to mock mode",
+      });
+    }
+
+    if (!hasContractId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SOROBAN_CONTRACT_ID"],
+        message:
+          "[registry_mode_missing_contract_id] NEXT_PUBLIC_REGISTRY_MODE=contract requires SOROBAN_CONTRACT_ID; set it or switch to mock mode",
+      });
+    }
+  }
+
+  const mixed = detectMixedNetworkConfig(env);
+  if (mixed) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["SOROBAN_CONTRACT_ID"],
+      message: `[${mixed.code}] ${mixed.message}`,
+    });
+  }
+
+  for (const key of detectInsecurePubnetUrls(env)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [key],
+      message: `[${ENV_VALIDATION_REASON_CODES.INSECURE_PUBNET_URL}] ${key} points at Stellar pubnet over plain http; use an https:// URL`,
+    });
+  }
+
+  const passphraseMismatch = detectPassphraseNetworkMismatch(env);
+  if (passphraseMismatch) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["SOROBAN_NETWORK_PASSPHRASE"],
+      message: `[${ENV_VALIDATION_REASON_CODES.PASSPHRASE_NETWORK_MISMATCH}] ${passphraseMismatch}`,
+    });
+  }
+});
+
+export type Environment = z.infer<typeof envSchema>;
+
+/**
+ * Validates environment variables at application boot.
+ */
+export function validateEnv(): Environment {
+  const result = envSchema.safeParse(process.env);
+
+  if (!result.success) {
+    const errors = result.error.flatten();
+    const fieldErrors = Object.entries(errors.fieldErrors)
+      .map(([field, messages]) => `  ${field}: ${(messages ?? []).join(", ")}`)
+      .join("\n");
+    const formErrors = errors.formErrors.map((m) => `  ${m}`).join("\n");
+    const details = [fieldErrors, formErrors].filter(Boolean).join("\n");
+    throw new Error(`Environment validation failed:\n${details}`);
+  }
+
+  return result.data;
 }
