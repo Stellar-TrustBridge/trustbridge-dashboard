@@ -8,6 +8,7 @@ import { assertSameOrigin } from "@/lib/csrf";
 import { checkStellarAddress } from "@/lib/horizon";
 import { prisma } from "@/lib/prisma";
 import { isValidStellarAddress } from "@/lib/stellar";
+import { isMaintenanceMode } from "@/lib/maintenance";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,6 +21,13 @@ export async function POST(request: NextRequest) {
 
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  if (isMaintenanceMode()) {
+    return NextResponse.json(
+      { error: "Registration is temporarily unavailable during maintenance" },
+      { status: 503 }
+    );
   }
 
   try {

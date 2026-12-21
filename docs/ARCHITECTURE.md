@@ -196,6 +196,8 @@ Registration enforces:
 - Authenticated session
 - Valid Stellar address format
 - Unique `stellarAddress` across users (409 if taken)
+- When `MAINTENANCE_MODE=true`, write requests return HTTP 503; existing
+  registration data remains readable
 
 ---
 

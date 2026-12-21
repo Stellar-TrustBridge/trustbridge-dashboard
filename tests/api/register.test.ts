@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/register/route";
 
@@ -23,6 +23,10 @@ vi.mock("@/lib/stellar", () => ({
   isValidStellarAddress: vi.fn(),
 }));
 
+vi.mock("@/lib/audit", () => ({
+  recordAuditLog: vi.fn(),
+}));
+
 import { getServerSession } from "next-auth";
 import { checkStellarAddress } from "@/lib/horizon";
 import { prisma } from "@/lib/prisma";
@@ -43,6 +47,36 @@ function post(body: unknown, headers?: Record<string, string>) {
 }
 
 describe("POST /api/register", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("blocks writes during maintenance before touching Horizon or the database", async () => {
+    const previousMaintenanceMode = process.env.MAINTENANCE_MODE;
+    process.env.MAINTENANCE_MODE = "true";
+    try {
+      vi.mocked(getServerSession).mockResolvedValue({
+        expires: "2099-01-01",
+        user: { id: "user-1" },
+      });
+
+      const res = await POST(post({ stellarAddress: "GBSX" }));
+
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({
+        error: "Registration is temporarily unavailable during maintenance",
+      });
+      expect(prisma.registration.findUnique).not.toHaveBeenCalled();
+      expect(checkStellarAddress).not.toHaveBeenCalled();
+    } finally {
+      if (previousMaintenanceMode === undefined) {
+        delete process.env.MAINTENANCE_MODE;
+      } else {
+        process.env.MAINTENANCE_MODE = previousMaintenanceMode;
+      }
+    }
+  });
+
   it("rejects cross-origin requests before touching session or DB", async () => {
     const r = post({ stellarAddress: "GBSX" }, {
       origin: "https://evil.com",
@@ -64,8 +98,9 @@ describe("POST /api/register", () => {
 
   it("returns 400 for invalid address (same-origin + session)", async () => {
     vi.mocked(getServerSession).mockResolvedValue({
+      expires: "2099-01-01",
       user: { id: "user-1" },
-    } as any);
+    });
     vi.mocked(isValidStellarAddress).mockReturnValue(false);
     const r = post({ stellarAddress: "bad" });
     const res = await POST(r);
@@ -75,26 +110,34 @@ describe("POST /api/register", () => {
 
   it("returns 200 for valid same-origin session registration", async () => {
     vi.mocked(getServerSession).mockResolvedValue({
+      expires: "2099-01-01",
       user: { id: "user-1" },
-    } as any);
+    });
     vi.mocked(isValidStellarAddress).mockReturnValue(true);
     vi.mocked(prisma.registration.findUnique).mockResolvedValue(null);
     vi.mocked(checkStellarAddress).mockResolvedValue({
       funded: true,
       trustline: true,
-      xlm_balance: 2,
+      trustline_authorized: true,
+      verified: true,
+      xlm_balance: "2",
+      spendable_xlm_balance: "2",
+      errors: [],
       readiness: "ready",
-      horizon_error: null,
-    } as any);
+    });
     vi.mocked(prisma.registration.upsert).mockResolvedValue({
       id: "reg-1",
       userId: "user-1",
       stellarAddress: "GBSX",
       funded: true,
       trustlineReady: true,
-      xlmBalance: 2,
+      trustlineAuthorized: true,
+      xlmBalance: "2",
+      spendableXlmBalance: "2",
       lastCheckedAt: new Date(),
-    } as any);
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
 
     const r = post({ stellarAddress: "GBSX" });
     const res = await POST(r);

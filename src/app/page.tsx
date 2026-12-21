@@ -22,6 +22,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { authOptions } from "@/lib/auth";
+import { isMaintenanceMode } from "@/lib/maintenance";
 import { getDashboardStats } from "@/lib/registrations";
 
 export const dynamic = "force-dynamic";
@@ -37,6 +38,7 @@ async function loadStats() {
 export default async function HomePage() {
   const session = await getServerSession(authOptions);
   const stats = await loadStats();
+  const maintenanceMode = isMaintenanceMode();
 
   return (
     <div className="relative overflow-hidden">
@@ -68,7 +70,14 @@ export default async function HomePage() {
           </p>
 
           <div className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
-            {session ? (
+            {maintenanceMode ? (
+              <p
+                role="status"
+                className="rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300"
+              >
+                Registration is temporarily paused for maintenance.
+              </p>
+            ) : session ? (
               <Button
                 asChild
                 size="lg"
@@ -76,7 +85,7 @@ export default async function HomePage() {
                 className="h-12 px-8 text-base"
               >
                 <Link href="/register">
-                  Register your Stellar address
+                  View or update your registration
                   <ArrowRight className="h-4 w-4" />
                 </Link>
               </Button>
@@ -206,14 +215,14 @@ export default async function HomePage() {
             Registration takes less than two minutes once your Stellar wallet is
             funded and your USDC trustline is active.
           </p>
-          {session ? (
+          {maintenanceMode ? null : session ? (
             <Button
               asChild
               className="mt-8 h-12 px-8 text-base"
               variant="stellar"
               size="lg"
             >
-              <Link href="/register">Get started</Link>
+              <Link href="/register">View your registration</Link>
             </Button>
           ) : (
             <SignInButton

@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { Loader2 } from "lucide-react";
 
 import { RegisterClient } from "./RegisterClient";
+import { isMaintenanceMode } from "@/lib/maintenance";
 
 export default function RegisterPage() {
   return (
@@ -13,7 +14,7 @@ export default function RegisterPage() {
         </div>
       }
     >
-      <RegisterClient />
+      <RegisterClient maintenanceMode={isMaintenanceMode()} />
     </Suspense>
   );
 }

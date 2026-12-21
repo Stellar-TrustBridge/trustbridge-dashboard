@@ -25,7 +25,11 @@ interface RegistrationResponse {
   };
 }
 
-export function RegisterClient() {
+export function RegisterClient({
+  maintenanceMode = false,
+}: {
+  maintenanceMode?: boolean;
+}) {
   const { data: session } = useSession();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
@@ -73,6 +77,15 @@ export function RegisterClient() {
         <div className="mb-6 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
           Maintainer dashboard requires membership in the configured GitHub
           organization. You can still register your Stellar address here.
+        </div>
+      )}
+      {maintenanceMode && (
+        <div
+          role="status"
+          className="mb-6 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300"
+        >
+          Registration is temporarily paused for maintenance. Existing
+          registrations remain available to view.
         </div>
       )}
 
@@ -141,10 +154,14 @@ export function RegisterClient() {
 
               <Button
                 variant="stellar"
-                disabled={!address.trim() || saveMutation.isPending}
+                disabled={
+                  maintenanceMode || !address.trim() || saveMutation.isPending
+                }
                 onClick={() => saveMutation.mutate(address.trim())}
               >
-                {saveMutation.isPending ? (
+                {maintenanceMode ? (
+                  "Registration paused"
+                ) : saveMutation.isPending ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
                     Saving...

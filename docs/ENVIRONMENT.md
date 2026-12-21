@@ -127,6 +127,13 @@ Every Stellar account locks up `baseReserve * (2 + subentry_count + num_sponsori
 
 ## Optional variables
 
+### `MAINTENANCE_MODE`
+
+Set to `true` to pause contributor registration. The landing and registration
+pages show a maintenance notice, existing registrations remain viewable, and
+`POST /api/register` returns HTTP `503` without calling Horizon or writing to
+the database. Unset or set to any other value to keep registration available.
+
 ### `GITHUB_MAINTAINER_TEAM`
 
 GitHub team **slug** within `GITHUB_MAINTAINER_ORG`. When set, a user must belong to both the org **and** this team to be treated as a maintainer.
