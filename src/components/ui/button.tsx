@@ -20,7 +20,7 @@ const buttonVariants = cva(
         link: "text-primary underline-offset-4 hover:underline",
         stellar:
           "bg-stellar-purple text-white shadow-sm shadow-stellar-purple/20 transition-all hover:bg-stellar-purple/90 hover:shadow-md hover:shadow-stellar-purple/20",
-        cyan: "bg-stellar-cyan text-white shadow-sm hover:bg-stellar-cyan/90",
+        cyan: "bg-stellar-cyan text-slate-950 shadow-sm hover:bg-stellar-cyan/90",
       },
       size: {
         default: "h-10 px-4 py-2",

@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+
 import { POST } from "@/app/api/check/route";
 
 vi.mock("@/lib/horizon", () => ({
@@ -8,26 +9,32 @@ vi.mock("@/lib/horizon", () => ({
 
 import { checkStellarAddress } from "@/lib/horizon";
 import { resetRateLimit } from "@/lib/rate-limit";
+import type { HorizonCheckResult } from "@/types";
 
-function post(body: unknown) {
-  return new NextRequest("http://localhost:3000/api/check", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-    },
 const sameOriginHeaders: Record<string, string> = {
   origin: "http://localhost:3000",
   host: "localhost:3000",
   "content-type": "application/json",
 };
 
-function post(body: unknown, headers?: Record<string, string>) {
+function post(body: unknown, headers = sameOriginHeaders) {
   return new NextRequest("http://localhost:3000/api/check", {
     method: "POST",
-    headers: headers ?? sameOriginHeaders,
+    headers,
     body: JSON.stringify(body),
   });
 }
+
+const readyResult: HorizonCheckResult = {
+  funded: true,
+  trustline: true,
+  trustline_authorized: true,
+  verified: true,
+  xlm_balance: "20",
+  spendable_xlm_balance: "19",
+  errors: [],
+  readiness: "ready",
+};
 
 describe("POST /api/check", () => {
   beforeEach(() => {
@@ -36,77 +43,63 @@ describe("POST /api/check", () => {
   });
 
   it("rejects cross-origin requests before touching Horizon", async () => {
-    const r = post({ address: "GBSX" }, {
-      origin: "https://evil.com",
-      host: "localhost:3000",
-      "content-type": "application/json",
-    });
-    const res = await POST(r);
-    expect(res.status).toBe(403);
+    const response = await POST(
+      post(
+        { address: "GEXAMPLE" },
+        {
+          ...sameOriginHeaders,
+          origin: "https://evil.example",
+        }
+      )
+    );
+
+    expect(response.status).toBe(403);
     expect(checkStellarAddress).not.toHaveBeenCalled();
   });
 
-  it("returns 429 when rate limit exceeded", async () => {
-    vi.mocked(checkStellarAddress).mockResolvedValue({
+  it("returns 400 for a missing address without calling Horizon", async () => {
+    const response = await POST(post({ address: "" }));
+
+    expect(response.status).toBe(400);
+    expect(checkStellarAddress).not.toHaveBeenCalled();
+  });
+
+  it("returns the Horizon result for a same-origin request", async () => {
+    vi.mocked(checkStellarAddress).mockResolvedValue(readyResult);
+
+    const response = await POST(post({ address: "GEXAMPLE" }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
       funded: true,
       trustline: true,
-      xlm_balance: 2,
       readiness: "ready",
-      horizon_error: null,
-    } as any);
+    });
+    expect(checkStellarAddress).toHaveBeenCalledOnce();
+  });
 
-    // Exhaust the default limit (10 requests)
-    for (let i = 0; i < 10; i++) {
-      const r = post({ address: "GBSX" });
-      const res = await POST(r);
-      expect(res.status).toBe(200);
+  it("returns 429 after the configured request limit", async () => {
+    vi.mocked(checkStellarAddress).mockResolvedValue(readyResult);
+
+    for (let request = 0; request < 10; request++) {
+      expect((await POST(post({ address: "GEXAMPLE" }))).status).toBe(200);
     }
 
-    const r = post({ address: "GBSX" });
-    const res = await POST(r);
-    expect(res.status).toBe(429);
-    const retryAfter = res.headers.get("retry-after");
-    expect(retryAfter).toBeTruthy();
+    const response = await POST(post({ address: "GEXAMPLE" }));
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBeTruthy();
     expect(checkStellarAddress).toHaveBeenCalledTimes(10);
   });
 
-  it("returns 400 for missing address (same-origin)", async () => {
-    const r = post({ address: "" });
-    const res = await POST(r);
-    expect(res.status).toBe(400);
-  });
-
-  it("returns 200 with not-ready state when circuit breaker is open", async () => {
-    vi.mocked(checkStellarAddress).mockResolvedValue({
-      funded: false,
-      trustline: false,
-      xlm_balance: "0",
-      readiness: "not_ready",
-      errors: ["Horizon is temporarily unavailable. Please try again later."],
-  it("returns 200 with mocked result (same-origin)", async () => {
-    vi.mocked(checkStellarAddress).mockResolvedValue({
-      funded: true,
-      trustline: true,
-      xlm_balance: 2,
-      readiness: "ready",
-      horizon_error: null,
-    } as any);
-
-    const r = post({ address: "GBSX" });
-    const res = await POST(r);
-    expect(res.status).toBe(200);
-    const json = await res.json();
-    expect(json.errors).toContain(
-      "Horizon is temporarily unavailable. Please try again later."
-    );
-  });
-
-  it("returns 500 for unexpected errors", async () => {
+  it("returns 500 when request processing throws", async () => {
     vi.mocked(checkStellarAddress).mockRejectedValue(new Error("boom"));
 
-    const r = post({ address: "GBSX" });
-    const res = await POST(r);
-    expect(res.status).toBe(500);
-    expect(json.funded).toBe(true);
+    const response = await POST(post({ address: "GEXAMPLE" }));
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      errors: ["Failed to check address"],
+    });
   });
 });

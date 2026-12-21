@@ -126,9 +126,18 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const registration = await prisma.registration.findUnique({
-    where: { userId: session.user.id },
-  });
+  const [registration, user] = await Promise.all([
+    prisma.registration.findUnique({
+      where: { userId: session.user.id },
+    }),
+    prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: { profilePublic: true },
+    }),
+  ]);
 
-  return NextResponse.json({ registration });
+  return NextResponse.json({
+    registration,
+    profilePublic: user?.profilePublic ?? false,
+  });
 }

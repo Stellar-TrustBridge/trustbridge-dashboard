@@ -14,6 +14,7 @@ model User {
   name            String?
   email           String?
   image           String?
+  profilePublic   Boolean       @default(false)
   /// Encrypted at rest (AES-256-GCM, see src/lib/token-crypto.ts). Never plaintext.
   accessToken     String?
   accounts        Account[]

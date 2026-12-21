@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2, Loader2 } from "lucide-react";
 
 import { AddressInput } from "@/components/AddressInput";
@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/card";
 
 interface RegistrationResponse {
+  profilePublic?: boolean;
   registration?: {
     stellarAddress: string;
     readiness: "ready" | "low_reserve" | "not_ready";
@@ -35,6 +36,7 @@ export function RegisterClient({
   const queryClient = useQueryClient();
   const [address, setAddress] = useState("");
   const [saved, setSaved] = useState(false);
+  const [profilePublic, setProfilePublic] = useState(false);
 
   const maintainerError = searchParams.get("error") === "maintainer";
 
@@ -67,6 +69,29 @@ export function RegisterClient({
       queryClient.invalidateQueries({ queryKey: ["stats"] });
     },
   });
+
+  const visibilityMutation = useMutation({
+    mutationFn: async (isPublic: boolean) => {
+      const response = await fetch("/api/profile/visibility", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profilePublic: isPublic }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error ?? "Unable to update profile visibility");
+      }
+      return data as { profilePublic: boolean };
+    },
+    onSuccess: (data) => {
+      setProfilePublic(data.profilePublic);
+      queryClient.invalidateQueries({ queryKey: ["registration"] });
+    },
+  });
+
+  useEffect(() => {
+    setProfilePublic(existingQuery.data?.profilePublic ?? false);
+  }, [existingQuery.data?.profilePublic]);
 
   const existingAddress =
     existingQuery.data?.registration?.stellarAddress ?? "";
@@ -122,6 +147,34 @@ export function RegisterClient({
               )}
             </Card>
           )}
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Public profile</CardTitle>
+              <CardDescription>
+                Public profiles show your Stellar address. Private profiles
+                never expose it.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <label className="flex items-start gap-3 text-sm">
+                <input
+                  type="checkbox"
+                  checked={profilePublic}
+                  disabled={visibilityMutation.isPending}
+                  onChange={(event) =>
+                    visibilityMutation.mutate(event.target.checked)
+                  }
+                />
+                <span>Make my profile public and show my Stellar address</span>
+              </label>
+              {visibilityMutation.isError && (
+                <p className="mt-3 text-sm text-destructive" role="alert">
+                  {(visibilityMutation.error as Error).message}
+                </p>
+              )}
+            </CardContent>
+          </Card>
 
           <Card>
             <CardHeader>

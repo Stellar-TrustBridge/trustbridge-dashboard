@@ -21,12 +21,6 @@ import type { HorizonCheckResult } from "@/types";
 
 type AccountBalance = Horizon.HorizonApi.BalanceLine;
 
-/**
- * `num_sponsoring`/`num_sponsored` are present on every Horizon account
- * response and copied onto `AccountResponse` at runtime, but the SDK's
- * `AccountResponse` class type only declares `subentry_count`. Narrow cast
- * to read them without pulling in the full `ServerApi.AccountRecord` shape.
- */
 type AccountSponsorshipFields = {
   num_sponsoring: number;
   num_sponsored: number;
@@ -52,17 +46,22 @@ export function getHorizonCircuitBreakerMetrics(): ReturnType<
 
 async function loadAccountFromHorizon(
   address: string
-): Promise<Horizon.ServerApi.AccountRecord> {
-  const server = getHorizonServer();
-  return server.loadAccount(address);
-/** True when the balance line is a trustline for the requested asset. */
+){
+  return getHorizonServer().loadAccount(address);
+}
+
 function isMatchingTrustline(
   balance: AccountBalance,
   assetCode: string,
   assetIssuer: string
 ): boolean {
-  if (balance.asset_type === "native") return false;
-  if (balance.asset_type === "liquidity_pool_shares") return false;
+  if (
+    balance.asset_type === "native" ||
+    balance.asset_type === "liquidity_pool_shares"
+  ) {
+    return false;
+  }
+
   return (
     "asset_code" in balance &&
     balance.asset_code === assetCode &&
@@ -71,12 +70,6 @@ function isMatchingTrustline(
   );
 }
 
-/**
- * Whether a matched trustline is authorized by the asset issuer.
- * Horizon exposes `is_authorized` on asset balance lines. Assets that do not
- * require authorization omit or set it true, so a missing flag is treated as
- * authorized to avoid false negatives.
- */
 export function isTrustlineAuthorized(
   balance: AccountBalance | undefined
 ): boolean {
@@ -88,9 +81,7 @@ export function isTrustlineAuthorized(
 }
 
 export interface CheckOptions {
-  /** Read/write the short-lived verification cache. Defaults to true. */
   useCache?: boolean;
-  /** Number of Horizon attempts on transient failures. Defaults to 3. */
   retries?: number;
 }
 
@@ -113,52 +104,31 @@ export async function checkStellarAddress(
     ]);
   }
 
-  const errors: string[] = [];
-
-  try {
-    const account = await horizonCircuitBreaker.call(() =>
-      loadAccountFromHorizon(trimmed)
-    );
-    const xlmBalance =
-      account.balances.find((b) => b.asset_type === "native")?.balance ?? "0";
-
-    const trustline = account.balances.some((balance) => {
-      if (balance.asset_type === "native") return false;
-      if (balance.asset_type === "liquidity_pool_shares") return false;
-      return (
-        "asset_code" in balance &&
-        balance.asset_code === assetCode &&
-        "asset_issuer" in balance &&
-        balance.asset_issuer === assetIssuer
-      );
   const cacheKey = buildCacheKey("horizon", trimmed, assetCode, assetIssuer);
   if (useCache) {
     const cached = verificationCache.get(cacheKey) as HorizonCheckResult | null;
     if (cached) return cached;
   }
 
-  const server = getHorizonServer();
-
   try {
-    const account = await withRetry(() => server.loadAccount(trimmed), {
-      attempts: retries,
-      // A missing account (404) will never succeed — fail fast instead of retrying.
-      shouldRetry: (error) =>
-        !isAccountNotFoundError(getHorizonErrorMessage(error)),
-    });
+    const account = await horizonCircuitBreaker.call(() =>
+      withRetry(() => loadAccountFromHorizon(trimmed), {
+        attempts: retries,
+        shouldRetry: (error) =>
+          !isAccountNotFoundError(getHorizonErrorMessage(error)),
+      })
+    );
 
     const nativeBalance = account.balances.find(
-      (b) => b.asset_type === "native"
+      (balance) => balance.asset_type === "native"
     );
     const xlmBalance = nativeBalance?.balance ?? "0";
     const sellingLiabilities =
       (nativeBalance && "selling_liabilities" in nativeBalance
         ? nativeBalance.selling_liabilities
         : undefined) ?? "0";
-
     const { num_sponsoring, num_sponsored } =
       account as unknown as AccountSponsorshipFields;
-
     const spendableXlmBalance = computeSpendableXlmBalance(xlmBalance, {
       subentryCount: account.subentry_count,
       numSponsoring: num_sponsoring,
@@ -169,15 +139,12 @@ export async function checkStellarAddress(
     const trustlineBalance = account.balances.find((balance) =>
       isMatchingTrustline(balance, assetCode, assetIssuer)
     );
-    const trustline = Boolean(trustlineBalance);
-    const trustlineAuthorized = isTrustlineAuthorized(trustlineBalance);
-
     const result = buildCheckResult(
       true,
-      trustline,
+      Boolean(trustlineBalance),
       xlmBalance,
       [],
-      trustlineAuthorized,
+      isTrustlineAuthorized(trustlineBalance),
       spendableXlmBalance
     );
 
@@ -191,14 +158,12 @@ export async function checkStellarAddress(
     }
 
     const message = getHorizonErrorMessage(error);
-
     if (isAccountNotFoundError(message)) {
       const result = buildNotFoundCheckResult();
       if (useCache) verificationCache.set(cacheKey, result);
       return result;
     }
 
-    // Transient errors are not cached so a later retry can succeed.
     return buildCheckResult(false, false, "0", [`Horizon error: ${message}`]);
   }
 }

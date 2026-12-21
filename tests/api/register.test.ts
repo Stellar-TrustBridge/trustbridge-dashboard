@@ -1,6 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import { NextRequest } from "next/server";
-import { POST } from "@/app/api/register/route";
+import { GET, POST } from "@/app/api/register/route";
 
 vi.mock("next-auth", () => ({
   getServerSession: vi.fn(),
@@ -15,6 +15,10 @@ vi.mock("@/lib/prisma", () => ({
     registration: {
       findUnique: vi.fn(),
       upsert: vi.fn(),
+    },
+    user: {
+      findUnique: vi.fn(),
+      update: vi.fn(),
     },
   },
 }));
@@ -45,6 +49,31 @@ function post(body: unknown, headers?: Record<string, string>) {
     body: JSON.stringify(body),
   });
 }
+
+describe("GET /api/register", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("returns the caller's saved public-profile preference", async () => {
+    vi.mocked(getServerSession).mockResolvedValue({
+      expires: "2099-01-01",
+      user: { id: "user-1" },
+    });
+    vi.mocked(prisma.registration.findUnique).mockResolvedValue(null);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      profilePublic: true,
+    } as never);
+
+    const response = await GET();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      registration: null,
+      profilePublic: true,
+    });
+  });
+});
 
 describe("POST /api/register", () => {
   beforeEach(() => {

@@ -199,6 +199,11 @@ Registration enforces:
 - When `MAINTENANCE_MODE=true`, write requests return HTTP 503; existing
   registration data remains readable
 
+Contributor profiles are private by default (`User.profilePublic=false`). A
+signed-in user can opt in from `/register`; only an opted-in profile's
+`GET /api/profiles/{username}` response includes its Stellar address. Private
+profile responses omit registration fields entirely.
+
 ---
 
 ## Maintainer dashboard flow
