@@ -8,7 +8,7 @@ import { decryptToken, encryptToken } from "@/lib/token-crypto";
 import { recordTokenAudit } from "@/lib/token-audit";
 import { recordAuditLog } from "@/lib/audit";
 
-async function isOrgMember(accessToken: string, org: string): Promise<boolean> {
+async function getUserOrganizations(accessToken: string): Promise<string[]> {
   try {
     const response = await fetch("https://api.github.com/user/orgs?per_page=100", {
       headers: {
@@ -18,14 +18,14 @@ async function isOrgMember(accessToken: string, org: string): Promise<boolean> {
       },
     });
 
-    if (!response.ok) return false;
+    if (!response.ok) return [];
 
     const orgs = (await response.json()) as { login: string }[];
-    return orgs.some(
-      (entry) => entry.login.toLowerCase() === org.toLowerCase()
-    );
+    return orgs
+      .map((entry) => entry.login)
+      .filter((login): login is string => typeof login === "string");
   } catch {
-    return false;
+    return [];
   }
 }
 
@@ -138,9 +138,12 @@ export const authOptions: NextAuthOptions = {
           // it later should call getDecryptedGithubAccessToken(userId).
           const maintainerOrg = process.env.GITHUB_MAINTAINER_ORG?.trim();
           if (maintainerOrg && account.access_token) {
-            let isMaintainer = await isOrgMember(
-              account.access_token,
-              maintainerOrg
+            const organizations = await getUserOrganizations(
+              account.access_token
+            );
+            token.organizations = organizations;
+            let isMaintainer = organizations.some(
+              (login) => login.toLowerCase() === maintainerOrg.toLowerCase()
             );
 
             // Optional second tier: within a maintainer org, further scope
@@ -180,6 +183,7 @@ export const authOptions: NextAuthOptions = {
         session.user.id = token.sub ?? "";
         session.user.githubUsername = token.githubUsername;
         session.user.isMaintainer = token.isMaintainer ?? false;
+        session.user.organizations = token.organizations ?? [];
       }
       return session;
     },

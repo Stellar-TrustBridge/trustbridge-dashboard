@@ -96,6 +96,14 @@ Maintainer check flow (two-tier: org, then optionally team):
 
 Non-maintainers hitting `/dashboard` are redirected to `/register?error=maintainer`.
 
+The dashboard route group also checks `getServerSession()` in
+[`src/app/dashboard/layout.tsx`](../src/app/dashboard/layout.tsx), so direct
+rendering of a dashboard page still requires a maintainer session. For
+maintainers belonging to multiple GitHub organizations, the layout shows an
+organization selector; selecting one updates the `organization` query
+parameter. Dashboard data is currently global and is not filtered by that
+selection.
+
 ---
 
 ## Data model
@@ -210,6 +218,10 @@ CSV columns: `github_username`, `stellar_address`, `readiness`, `funded`, `trust
 | Server state | React Query (`Providers.tsx`) |
 | Theming | `next-themes` + CSS variables (light/dark) |
 | UI primitives | shadcn/ui-style components in `src/components/ui/` |
+
+`NEXT_LOCALE` selects the document's `lang` attribute (canonicalized as a BCP
+47 locale); it defaults to `en` when absent or invalid. A keyboard-visible
+"Skip to content" link targets the main landmark.
 
 Key components:
 

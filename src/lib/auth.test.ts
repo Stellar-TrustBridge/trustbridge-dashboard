@@ -95,6 +95,7 @@ describe("auth jwt callback - maintainer team scoping", () => {
     const token = await callJwt();
 
     expect(token.isMaintainer).toBe(true);
+    expect(token.organizations).toEqual(["stellar-org"]);
     expect(recordAuditLog).not.toHaveBeenCalled();
   });
 

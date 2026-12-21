@@ -10,6 +10,7 @@ declare module "next-auth" {
       image?: string | null;
       githubUsername?: string;
       isMaintainer?: boolean;
+      organizations?: string[];
     };
   }
 }
@@ -19,5 +20,6 @@ declare module "next-auth/jwt" {
     githubId?: string;
     githubUsername?: string;
     isMaintainer?: boolean;
+    organizations?: string[];
   }
 }
