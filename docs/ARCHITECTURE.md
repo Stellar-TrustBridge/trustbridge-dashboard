@@ -778,6 +778,19 @@ CORS headers are applied via `next.config.mjs` → `headers()`:
 - **No credentials header.** `Access-Control-Allow-Credentials` is intentionally omitted — these endpoints don't use cookies.
 - **To configure the allowed origin**, update `ALLOWED_ORIGIN` in `next.config.mjs`.
 
+### Public CORS helper (`src/lib/public-cors.ts`)
+
+Unauthenticated, PII-free route handlers set their own CORS headers with `withPublicCors()` (actual responses) and `publicOptionsResponse(methods)` (204 preflights):
+
+| Header | Value |
+|--------|-------|
+| `Access-Control-Allow-Origin` | `*` |
+| `Access-Control-Allow-Headers` | `Content-Type, X-Cache-Bypass` |
+| `Access-Control-Max-Age` | `86400` (24 hours) |
+| `Access-Control-Allow-Methods` / `Allow` | preflight only — `GET, OPTIONS` (`POST, OPTIONS` for `/api/check`) |
+
+`Access-Control-Allow-Credentials` is never set, so browsers never send cookies cross-origin to these routes. Only `/api/actions/lookup`, `/api/check`, `/api/contract-sync` (GET status), `/api/health`, `/api/openapi.json` and `/api/stats` may use the helper; `src/lib/public-cors.test.ts` fails if any other route imports it.
+
 ### Tests
 
 CORS configuration is tested in `tests/unit/cors.test.ts`:
@@ -918,3 +931,16 @@ npx vitest run src/lib/registry-mode.test.ts
 The test suite covers defaults, explicit values, normalisation
 (case-insensitive, whitespace trimming), all documented failure paths, type
 safety, and idempotency.  No DB or network is required.
+
+## Stats caching
+
+Dashboard readiness counts are served from `/api/stats` and the dashboard, backed by a short-lived cache with a TTL of `STATS_CACHE_TTL_MS`.
+
+`invalidateDashboardStatsCache` in `src/lib/registrations.ts` (and the cache-tag equivalent in `src/lib/cache-tags.ts`) must be called after every successful mutating operation so counts reflect reality immediately:
+
+- **Register** — `src/app/api/register/route.ts` invalidates the stats cache after a registration is created.
+- **Delete** — the registration delete route invalidates the stats cache after a registration is removed.
+- **Restore** — `src/app/api/registrations/[id]/restore/route.ts` invalidates the stats cache after a registration is restored.
+- **Recheck** — the recheck route invalidates the stats cache after a recheck completes.
+
+Invalidation only runs after the mutation succeeds; failed or rejected mutations (auth, CSRF, org-scope, pause/freeze, dry-run) leave the cache untouched. This ensures maintainers making payout calls from readiness counts never act on stale data.

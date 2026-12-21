@@ -411,10 +411,7 @@ export async function checkAddress(
     } catch (error) {
       if (signal?.aborted) {
         outcome = { kind: "aborted" };
-      } else if (
-        error instanceof DOMException &&
-        error.name === "AbortError"
-      ) {
+      } else if ((error as { name?: string } | null)?.name === "AbortError") {
         outcome = { kind: "timeout" };
       } else {
         outcome = { kind: "network_error" };
@@ -434,10 +431,64 @@ export async function checkAddress(
       return outcome;
     }
 
-    const delay = computeJitteredDelay(CHECK_RETRY_BASE_MS, attempt);
+    const delay = computeJitteredDelay(attempt, {
+      delayMs: CHECK_RETRY_BASE_MS,
+      maxDelayMs: CHECK_MAX_DELAY_MS,
+      jitter: true,
+    });
     const slept = await sleep(delay, signal);
     if (slept === "aborted") return { kind: "aborted" };
   }
 
   return lastOutcome;
+}
+
+/**
+ * Human-readable, actionable message for a `CheckOutcome`. UI code should
+ * render this instead of re-deriving copy per outcome kind, so degraded
+ * states (circuit open, timeout, network failure) stay consistent.
+ *
+ * Copy rules:
+ * - `rate_limited`: surface the server-provided wait when present, so the
+ *   operator knows exactly how long to pause. Otherwise encourage a brief
+ *   retry.
+ * - `circuit_open`: use "Stellar services" (not "Horizon") so the message is
+ *   still accurate when the breaker protects a different upstream in future.
+ * - `network_error`: ask the contributor to check their connection first;
+ *   avoids blaming server-side when the client is offline.
+ */
+export function describeCheckOutcome(outcome: CheckOutcome): string {
+  switch (outcome.kind) {
+    case "ok":
+      return "Check completed.";
+    case "rate_limited":
+      if (outcome.retryAfterSeconds !== null) {
+        return `Too many requests. Please retry in ${outcome.retryAfterSeconds}s.`;
+      }
+      return "Too many requests. Please try again shortly.";
+    case "circuit_open":
+      return "Stellar services are temporarily unavailable. Please try again in a moment.";
+    case "timeout":
+      return "The check timed out. Please try again.";
+    case "aborted":
+      return "Check cancelled.";
+    case "network_error":
+      return "Network error while checking the address. Please check your connection and retry.";
+    case "error":
+      return outcome.errors[0] ?? "Failed to check address.";
+    default:
+      return "Failed to check address.";
+  }
+}
+
+/**
+ * Backwards-compatible name for {@link checkAddress} (used by AddressInput
+ * and its tests). Same retry/backoff and idempotency behaviour; accepts an
+ * optional AbortSignal and timeout budget.
+ */
+export function checkAddressViaApi(
+  address: string,
+  options: Parameters<typeof checkAddress>[1] = {}
+): Promise<CheckOutcome> {
+  return checkAddress(address, options);
 }

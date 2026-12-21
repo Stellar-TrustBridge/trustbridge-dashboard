@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -339,20 +339,28 @@ interface WalletInstallStepperProps {
  */
 export function WalletInstallStepper({ className }: WalletInstallStepperProps) {
   const [activeIdx, setActiveIdx] = useState(0);
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  // Arrow keys move focus with the selection; otherwise focus is stranded on
+  // a tab that has just become tabIndex={-1}.
+  function selectTab(idx: number) {
+    setActiveIdx(idx);
+    tabRefs.current[idx]?.focus();
+  }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLButtonElement>) {
     if (e.key === "ArrowRight") {
       e.preventDefault();
-      setActiveIdx((i) => (i + 1) % WALLETS.length);
+      selectTab((activeIdx + 1) % WALLETS.length);
     } else if (e.key === "ArrowLeft") {
       e.preventDefault();
-      setActiveIdx((i) => (i - 1 + WALLETS.length) % WALLETS.length);
+      selectTab((activeIdx - 1 + WALLETS.length) % WALLETS.length);
     } else if (e.key === "Home") {
       e.preventDefault();
-      setActiveIdx(0);
+      selectTab(0);
     } else if (e.key === "End") {
       e.preventDefault();
-      setActiveIdx(WALLETS.length - 1);
+      selectTab(WALLETS.length - 1);
     }
   }
 
@@ -369,6 +377,9 @@ export function WalletInstallStepper({ className }: WalletInstallStepperProps) {
           return (
             <button
               key={wallet.id}
+              ref={(node) => {
+                tabRefs.current[idx] = node;
+              }}
               role="tab"
               id={`wallet-tab-${wallet.id}`}
               aria-controls={`wallet-panel-${wallet.id}`}

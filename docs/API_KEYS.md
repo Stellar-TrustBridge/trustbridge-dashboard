@@ -236,6 +236,344 @@ Bits are zero-based and masks are powers of two (`1 << bit`). Unknown scope name
 curl -X POST https://your-deployment.vercel.app/api/settings/api-keys \
   -H "Content-Type: application/json" \
   -H "Cookie: next-auth.session-token=<your-session-cookie>" \
-  -d '{"name": "nightly-export-cro
+  -d '{"name": "nightly-export-cron", "scopes": ["export:read"]}'
+```
 
-/* … truncated 8566 chars — edit only what you need near the top … */
+Response (201):
+
+```json
+{
+  "key": {
+    "id": "cuid...",
+    "name": "nightly-export-cron",
+    "scopes": ["export:read"],
+    "createdAt": "2026-09-25T00:00:00.000Z",
+    "expiresAt": null,
+    "secret": "tb_Abc123..."
+  },
+  "warning": "Store this secret now — it will not be shown again."
+}
+```
+
+> The `secret` field appears only in this response. Subsequent `GET /api/settings/api-keys` requests return metadata only — no secret.
+
+#### Optional: set an expiry
+
+```bash
+-d '{"name": "quarterly-audit", "scopes": ["export:read"], "expiresAt": "2027-01-01T00:00:00Z"}'
+```
+
+---
+
+## Using a key
+
+Pass the key as a `Bearer` token in the `Authorization` header:
+
+```bash
+curl -H "Authorization: Bearer tb_Abc123..." \
+  https://your-deployment.vercel.app/api/contributors/export/csv \
+  -o contributors.csv
+```
+
+### GitHub Actions example
+
+```yaml
+name: Nightly treasury export
+
+on:
+  schedule:
+    - cron: "0 2 * * *"   # 02:00 UTC daily
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download contributor CSV
+        run: |
+          curl \
+            --fail \
+            --retry 3 \
+            --retry-delay 30 \
+            -H "Authorization: Bearer ${{ secrets.TRUSTBRIDGE_API_KEY }}" \
+            "${{ vars.TRUSTBRIDGE_URL }}/api/contributors/export/csv" \
+            -o contributors.csv
+
+      - name: Upload as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: contributors-${{ github.run_id }}
+          path: contributors.csv
+          retention-days: 30
+```
+
+Store the secret as `TRUSTBRIDGE_API_KEY` in your repository secrets (Settings → Secrets and variables → Actions). The URL as a repository variable is optional but keeps workflows environment-agnostic.
+
+---
+
+## Endpoints protected by `export:read`
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/contributors/export/csv` | Download contributors as CSV |
+| `GET` | `/api/contributors/export/json` | Download contributors as JSON |
+| `GET` / `POST` | `/api/treasury/export` | Treasury payout export (JSON, optional CSV) |
+
+Both endpoints accept either a maintainer browser session **or** a valid `export:read` API key. A request with neither receives `401 Unauthorized`; a valid key without the scope receives `403` with code `insufficient_scope`.
+
+## Endpoints protected by `cron:trigger`
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/cron/export` | Trigger the nightly treasury CSV export run |
+| `POST` | `/api/cron/digest` | Trigger the not-ready contributor digest run |
+
+These endpoints accept a maintainer session, the scheduler `CRON_SECRET` bearer token, **or** a valid API key carrying the `cron:trigger` scope. Session behaviour is unchanged. A valid key without the scope receives `403` with code `insufficient_scope`. Expired or revoked keys are rejected before the scope check.
+
+---
+
+## Listing and revoking keys
+
+### List active keys
+
+```bash
+GET /api/settings/api-keys
+Authorization: Cookie (operator+ session required)
+```
+
+Returns the caller's non-revoked keys with metadata (no secret):
+
+```json
+{
+  "keys": [
+    {
+      "id": "cuid...",
+      "name": "nightly-export-cron",
+      "scopes": ["export:read"],
+      "createdAt": "2026-09-25T00:00:00.000Z",
+      "expiresAt": null,
+      "lastUsedAt": "2026-09-25T02:00:05.123Z"
+    }
+  ]
+}
+```
+
+### Revoke a key
+
+```bash
+DELETE /api/settings/api-keys/<id>
+Authorization: Cookie (operator+ session required)
+```
+
+- Sets `revokedAt` immediately. The key stops working on the next request.
+- Returns `409 Conflict` if the key is already revoked.
+- Returns `403 Forbidden` if the key belongs to a different user.
+- The UI shows a confirmation dialog before sending the request.
+
+A revocation is always written to `AuditLog` with `action: "api_key.revoked"`.
+
+---
+
+## Audit log entries
+
+All key lifecycle and usage events appear in `/api/audit` (visible in the **Recent activity** section of `/dashboard/settings`):
+
+| `action` | When | Key metadata fields |
+|---|---|---|
+| `api_key.created` | Key was successfully created. | `metadata.scopes`, `metadata.expiresAt` |
+| `api_key.revoked` | Key was revoked by its owner. `targetLabel` is the key name. | — |
+| `api_key.revoke_denied` | A maintainer attempted to revoke a key owned by another user. | — |
+| `api_key.used` | An incoming request was **successfully** authenticated. Written on every allowed authentication so maintainers can track key usage by route and time. | `metadata.route`, `metadata.keyId`, `metadata.outcome` = `"allowed"` |
+| `api_key.use_rejected` | An incoming request was rejected. | `metadata.reason` = `revoked` \| `expired` \| `insufficient_scope` |
+
+### Access log redaction policy
+
+`api_key.used` entries never contain:
+- The raw key token (`tb_…`) or its SHA-256 hash.
+- Any wallet address, GitHub access token, or other credential.
+- Any user-supplied input beyond the route path.
+
+`actorLogin` for authenticated export requests is `api-key:<key-name>`, making automated exports easy to identify and filter in the audit log.
+
+### Querying usage by key name (maintainer SQL)
+
+```sql
+-- All routes hit by a specific key in the last 30 days
+SELECT
+  created_at,
+  metadata->>'route'  AS route,
+  metadata->>'outcome' AS outcome
+FROM "AuditLog"
+WHERE action = 'api_key.used'
+  AND actor_login = 'api-key:nightly-export-cron'
+  AND created_at > now() - interval '30 days'
+ORDER BY created_at DESC;
+
+-- Keys that were rejected (revoked or expired) in the last 7 days
+SELECT
+  created_at,
+  target_label AS key_name,
+  metadata->>'reason' AS reason
+FROM "AuditLog"
+WHERE action = 'api_key.use_rejected'
+  AND created_at > now() - interval '7 days'
+ORDER BY created_at DESC;
+```
+
+---
+
+---
+
+TrustBridge API keys authenticate machine-to-machine requests to the
+`src/app/api/` routes. This document describes how API-key auth interacts with
+session auth, and the explicit matrix of allowed credential combinations that
+routes accepting either credential must enforce.
+
+## Credential sources
+
+- **Session** — resolved by `src/lib/api-auth.ts` from the request cookies.
+- **API key** — resolved by `src/lib/api-key-auth.ts` from the
+  `Authorization: Bearer <key>` header (or the configured key header).
+
+Both helpers return a stable result shape so call sites in `src/app/api/` can
+branch on the outcome without inventing a parallel auth subsystem.
+
+## Dual-auth matrix
+
+Routes that accept *either* a session or an API key must follow this matrix.
+"Present" means the credential was supplied on the request; "valid" means it
+resolved to an active principal.
+
+| Session | API key | Outcome |
+| ------- | ------- | ------- |
+| absent  | absent  | `401` — `missing_credentials` |
+| valid   | absent  | allow — session principal |
+| absent  | valid   | allow — API-key principal |
+| valid   | valid   | allow — session principal wins; API key is ignored |
+| invalid | absent  | `401` — `invalid_session` |
+| absent  | invalid | `401` — `invalid_api_key` |
+| invalid | valid   | allow — API-key principal |
+| valid   | invalid | allow — session principal |
+| invalid | invalid | `401` — `invalid_credentials` |
+
+Rules:
+
+1. A single valid credential is always sufficient (happy path).
+2. When both credentials are present and valid, the session principal is used
+   and the API key is not consulted for authorization decisions.
+3. An invalid credential never overrides a valid one; the valid credential wins.
+4. When no valid credential is present, the route fails closed with a stable
+   error code from the table above.
+
+## Error responses
+
+Failures return a JSON body with a stable `error` code and a human-readable
+`message`. Codes are stable so clients and tests can assert on them:
+
+- `missing_credentials` — neither credential supplied.
+- `invalid_session` — session supplied but not valid.
+- `invalid_api_key` — API key supplied but not valid.
+- `invalid_credentials` — both supplied but neither valid.
+
+## Tests
+
+`tests/` covers the matrix above, including the happy path (valid single
+credential) and failure paths (missing credentials, invalid credentials, and
+conflicting dual credentials). When adding a route that accepts session or API
+key auth, extend the matrix tests rather than adding ad-hoc assertions.
+
+## Security notes
+
+- API keys are never logged or echoed back in responses.
+- Only a masked prefix of a key may appear in operator-facing output.
+- Existing pause and happy-path semantics are preserved; this matrix only
+defines which credential is honored when multiple are present.
+
+
+# API Keys & Privileged Settings Routes
+
+This document describes the maintainer-only API surface for API keys and related
+settings endpoints, and how they are represented in `src/lib/openapi-spec.ts`.
+
+## Authentication & authorization
+
+All routes below require:
+
+- A valid authenticated session (`401` when missing/invalid).
+- Maintainer role (`403` when the caller is not a maintainer).
+- CSRF protection on all mutating methods (`POST`, `PATCH`, `PUT`, `DELETE`).
+- Org-scope enforcement: callers may only act on resources belonging to their
+  organization (`403`/`404` on cross-org access).
+
+## Audited side effects
+
+Every mutating call on these routes writes an audit log entry capturing the
+actor, organization, target resource, and action. API key secrets are only
+returned once at creation time and are never re-exposed by listing or detail
+endpoints.
+
+## Routes
+
+### `GET /api/registrations/{id}`
+
+Returns a single registration by id. Maintainer-only. `404` when the
+registration does not exist or is outside the caller's org scope.
+
+### `GET /api/registrations/deleted`
+
+Lists soft-deleted registrations for the caller's organization. Maintainer-only.
+Supports pagination via `limit` and `cursor` query parameters.
+
+### `GET /api/settings/api-keys`
+
+Lists API keys for the organization. Secrets are redacted; only metadata
+(`id`, `name`, `prefix`, `createdAt`, `lastUsedAt`, `revokedAt`) is returned.
+
+### `POST /api/settings/api-keys`
+
+Creates a new API key. The plaintext secret is returned exactly once in the
+response body. Audited.
+
+### `GET /api/settings/api-keys/{id}`
+
+Returns metadata for a single API key. Secrets are never returned.
+
+### `DELETE /api/settings/api-keys/{id}`
+
+Revokes an API key. Idempotent: revoking an already-revoked key returns `200`
+with the existing revoked record. Audited.
+
+### `GET /api/settings/feature-flags`
+
+Returns the organization's feature flag configuration. Maintainer-only.
+
+### `PATCH /api/settings/feature-flags`
+
+Updates feature flags. Validates flag names and values; malformed input returns
+`400` with a stable error code. Audited.
+
+### `GET /api/settings/network`
+
+Returns the organization's network configuration. Sensitive addresses are
+redacted according to the redaction policy before being returned.
+
+### `PATCH /api/settings/network`
+
+Updates network configuration. Validates addresses/CIDRs; malformed input
+returns `400` with a stable error code. Audited.
+
+## Error responses
+
+All routes return errors in the shape:
+
+```json
+{ "error": "<message>", "code": "<stable_reason_code>" }
+```
+
+Common codes: `unauthorized`, `forbidden`, `not_found`, `invalid_input`,
+`csrf_failed`.
+
+## OpenAPI
+
+These paths are documented in `src/lib/openapi-spec.ts` with maintainer-only
+security requirements and audited side effects noted in each operation's
+description.

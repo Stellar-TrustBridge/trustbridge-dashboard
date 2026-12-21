@@ -17,6 +17,7 @@ npx playwright show-report              # last run
 | `tests/e2e/register-happy-path.spec.ts` | Register happy path with mocked Horizon (#556): drives the full UI flow for all three Horizon account archetypes (FUNDED→ready, LOW_BALANCE→low_reserve, NO_TRUSTLINE→not_ready) using `HORIZON_TEST_ACCOUNTS` from `tests/mocks/horizon-fixtures.ts` as canonical addresses. Covers address-check request payload, readiness badge, save→confirmation→card update, and address-switching scenarios. |
 | `tests/e2e/readiness-recheck.spec.ts` | Readiness fail → fund/trustline → Action recheck pass (#786): starts from an unfunded account, asserts the readiness badge reports `not_ready` with reason `account_unfunded`, flips the mocked Horizon account to funded, clicks the Action recheck control, and asserts the badge flips to `ready`. Also covers the still-unfunded, missing-trustline, and rate-limited failure paths. See below. |
 | `tests/e2e/maintainer.spec.ts` | Maintainer dashboard: access control, contributor table, re-check, metrics, settings. |
+| `tests/e2e/dlq-retry.spec.ts` | Dead-letter retry on `/dashboard/queue` (issue #958): lists a failed job, retries it through the confirm dialog, sees the confirmation and the updated list. Also covers dismissing the dialog and three failure paths. See below. |
 | `tests/e2e/status.spec.ts` | Public health page (`/status`, issue #384): loads without auth, renders the heading, timestamp, overall banner and component checks, and refreshes via the "Check now" control against a mocked `/api/health`. |
 | `tests/e2e/settings-feature-flags.spec.ts` | Feature-flag panel on `/dashboard/settings` (issue #510): renders mocked flags with their keys, sources and enabled/disabled states, plus the loading, empty, error (HTTP 500) and re-request states. `GET /api/settings/feature-flags` resolves the deployment's real `FEATURE_*` environment, so every case intercepts it — see below. |
 | `tests/e2e/maintainer-a11y.spec.ts` | Accessibility gate for the maintainer settings page and the Wave prep / disputes sections (issue #511): runs axe against `/dashboard/settings`, the Wave prep workspace and the disputes panel, fails on serious/critical violations, and asserts keyboard focus order reaches the primary actions. |
@@ -62,11 +63,13 @@ from `POST /api/register/recheck`, so the UI and the API never disagree:
 | --- | --- |
 | `account_unfunded` | Horizon has no account record for the address (404). |
 | `account_no_trustline` | Account exists but has no trustline for the asset. |
+| `account_trustline_unauthorized` | Trustline exists but the issuer has not authorized it yet. |
 | `account_low_balance` | Account exists but the balance is below the reserve. |
-| `rate_limited` | Horizon returned 429; the recheck is retryable. |
+| `account_ready` | Funded, authorized trustline, spendable XLM above the floor. |
+| `horizon_rate_limited` | Horizon returned 429; the recheck is retryable. |
 | `horizon_error` | Any other Horizon/network failure; surfaced, never silent success. |
 
-`ready` is the only success state; every other state carries one of the codes
+`ready` (`account_ready`) is the only success state; every other state carries one of the codes
 above so the E2E assertions and the operator runbook stay aligned.
 
 ### Mock Horizon mappings
@@ -247,6 +250,31 @@ Locally, export `NEXTAUTH_SECRET` for both the dev server and the test process
 (or let `tests/e2e/env.ts` supply the fixed default). In CI the secret is set
 by the workflow, so no extra setup is needed.
 
+## Dead-letter retry flow (#958)
+
+```bash
+npx playwright test tests/e2e/dlq-retry.spec.ts
+```
+
+The queue is mocked statefully: a job leaves the list only when its retry
+succeeds, so the "updated list" assertion depends on the real
+invalidate-and-refetch wiring.
+
+| Case | What the maintainer sees | Requests sent |
+| --- | --- | --- |
+| Confirm, 200 | "Job … was re-queued." and the job leaves the list | 1 |
+| Cancel button or Escape | Dialog closes, focus returns to Retry | 0 |
+| Confirm, 403 | The API's reason, e.g. "Dead-letter retry is currently disabled" | 1 |
+| Confirm, 500 without JSON | "Retry failed. Try again." | 1 |
+| Confirm, network failure | "Could not reach the server. Check your connection and try again." | 1 |
+
+After every failure the dialog closes, the job stays listed, and a second
+confirmed attempt works.
+
+**CSRF header.** `POST /api/contributors/queue/dlq/[jobId]/retry` is guarded by
+`assertSameOrigin`, which checks `Origin` (or `Referer`), not `x-csrf-token`.
+The spec therefore asserts that the request carries the page's own `Origin`.
+See [CSRF.md](./CSRF.md).
 
 ## Accessibility gate (axe-core)
 
@@ -369,3 +397,47 @@ brittle. Prefer test ids and role-based queries. The readiness badge exposes
 `data-testid="readiness-badge"` with a `data-reason` attribute carrying the
 reason code above, and the recheck control exposes
 `data-testid="readiness-recheck"` — assert on those, not on copy.
+
+# E2E Testing
+
+End-to-end tests live in `tests/e2e/` and run with Playwright.
+
+## Running the suite
+
+```bash
+npx playwright test
+```
+
+To run a single spec:
+
+```bash
+npx playwright test tests/e2e/status.spec.ts
+```
+
+## Security header assertions
+
+Every page and public API response is expected to carry the baseline security
+headers configured in `next.config.mjs`:
+
+- `Content-Security-Policy` (CSP)
+- `X-Frame-Options` / CSP `frame-ancestors`
+- `Referrer-Policy`
+- `Strict-Transport-Security` (HSTS) — asserted only in production-like runs
+
+`tests/e2e/helpers.ts` exposes a shared assertion helper that validates these
+headers. It is called from the existing specs against `/`, `/register`,
+`/status`, `/dashboard`, and a public API route so that a config refactor
+cannot silently drop them.
+
+### Production-like runs
+
+HSTS is only meaningful over HTTPS. The helper checks HSTS when the run is
+production-like (for example when `PLAYWRIGHT_BASE_URL` points at an HTTPS
+origin or `NODE_ENV=production`). In local HTTP runs the HSTS assertion is
+skipped, while CSP, frame-ancestors, and Referrer-Policy are always checked.
+
+### Failure paths covered
+
+The helper's tests cover the happy path plus distinct failure paths, including
+a missing CSP header and a missing Referrer-Policy header, so regressions
+surface with an actionable message naming the offending route and header.

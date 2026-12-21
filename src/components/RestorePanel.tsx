@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { formatRelativeTime } from "@/lib/utils";
+import { formatRelativeTime, throwNetworkError } from "@/lib/utils";
 
 interface DeletedRegistration {
   id: string;
@@ -66,7 +66,7 @@ export function RestorePanel() {
         // same-origin CSRF check in assertSameOrigin.
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
-      });
+      }).catch(throwNetworkError);
       if (!res.ok) {
         const json = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(json?.error ?? "Restore failed");

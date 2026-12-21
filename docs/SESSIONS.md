@@ -91,3 +91,94 @@ failure, org-switch without valid membership).
 - [`docs/FEATURE_FLAGS.md`](./FEATURE_FLAGS.md) — feature flag configuration.
 - [`docs/CSRF.md`](./CSRF.md) — CSRF protection used with sessions.
 - [`docs/E2E_TESTING.md`](./E2E_TESTING.md) — end-to-end test guide.
+
+## Session info
+
+`GET /api/auth/session-info` returns the authenticated user, the active organization, and the CSRF token for the current session. Clients must send the returned CSRF token in the `x-csrf-token` header on state-changing requests.
+
+## Switching organizations
+
+`POST /api/auth/switch-org` switches the active organization for the current session. It requires a valid session cookie and a matching `x-csrf-token` header. Requests without a valid CSRF token are rejected with `403`.
+
+## Internal routes
+
+- `/api/cron/*` requires the shared cron secret via the `Authorization` header.
+- `/api/webhooks/github-org-membership*` requires a valid HMAC-SHA256 signature in the `x-hub-signature-256` header.
+
+These routes are internal and are not part of the public client contract.
+
+# Sessions & Org Resolution
+
+This document describes how the dashboard resolves which organizations a maintainer
+may act on, and how that list is stored on the session JWT.
+
+## `resolveAvailableOrgs` (`src/lib/auth.ts`)
+
+`resolveAvailableOrgs` builds the org list stored on the JWT at sign-in and token
+refresh. It is the single source of truth for org-scoped authorization in the
+dashboard.
+
+### Inputs
+
+- The authenticated GitHub user's org memberships (fetched from the GitHub API).
+- `ALLOWED_MAINTAINER_ORGS` — the allowlist of orgs permitted to act on Waves.
+
+### Outputs
+
+- An array of org names the user may switch between via `OrgSwitcher` and
+  `POST /api/auth/switch-org`.
+
+### Behavior
+
+- **Single org:** a maintainer in one allowed org receives a one-element list.
+- **Multiple orgs:** a maintainer in several allowed orgs receives all of them.
+- **Orgs outside `ALLOWED_MAINTAINER_ORGS`:** excluded from the returned list.
+- **GitHub API failure:** fails closed — returns an empty list rather than a
+  stale or over-broad set.
+- **Revoked membership:** membership is re-resolved on token refresh, so a
+  maintainer removed from an org since the last refresh no longer sees or can
+  switch to that org.
+
+### Security notes
+
+A stale or over-broad org list would let a removed maintainer keep acting on
+another org's Wave. Resolution therefore fails closed on API errors and is
+recomputed on every token refresh.
+
+## Tests
+
+`resolveAvailableOrgs` is covered by automated tests for the happy path (single
+and multiple orgs) and failure paths (disallowed orgs excluded, GitHub API
+failure returning an empty list, and revoked membership after the last token
+refresh).
+
+## Session rotation (`rotateSession`)
+
+`rotateSession` in `src/lib/api-auth.ts` is the single entry point for rotating a user's session when their privilege scope changes (for example, switching organizations).
+
+### Contract
+
+- **Old session invalidation**: After a successful rotation, the previous session id/token MUST be rejected by all authenticated endpoints. Session fixation across a privilege change is not permitted.
+- **New session scope**: The newly issued session MUST carry the new organization id (and any updated privilege claims) from the moment it is returned.
+- **CSRF reissue**: A fresh CSRF token MUST be issued alongside the rotated session. The previous CSRF token is no longer valid for the new session.
+- **Atomicity**: If rotation fails at any step (storage error, invalid/expired session, org mismatch, CSRF issuance failure), the org switch MUST abort and leave the user on their original session. No half-switched state (new org with old session, or old session invalidated without a replacement) may be persisted.
+- **Idempotency**: Repeating a rotation for an already-rotated session is rejected with a stable error rather than silently succeeding.
+
+### Failure modes
+
+| Condition | Behavior |
+| --- | --- |
+| Session missing, expired, or malformed | Rotation fails; switch aborted; original state untouched. |
+| Requested org does not match the user's membership | Rotation fails; switch aborted; no session mutation. |
+| Persistence/CSRF issuance error mid-rotation | Rotation fails; switch aborted; old session remains valid. |
+| Old session id presented after rotation | Rejected as unauthenticated. |
+
+### Call sites
+
+- `src/app/api/auth/switch-org/route.ts` — invokes `rotateSession` as part of the org switch flow and surfaces rotation failures as actionable errors.
+- `src/lib/session-info.ts` — reads the active session's org scope and must reflect the rotated session immediately after a successful switch.
+
+## Operator notes
+
+- Rotating sessions invalidates existing tokens for the affected user; clients must use the newly returned session and CSRF token.
+- No new environment variables or secrets are introduced by session rotation.

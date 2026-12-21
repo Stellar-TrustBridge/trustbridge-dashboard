@@ -268,6 +268,198 @@ export const API_KEY_RATE_LIMIT = {
  * ```
  */
 /**
- * Authenticate an API key without enforcing any 
+ * Authenticate an API key without enforcing any scope.
+ *
+ * Runs the same rate-limit, format, lookup, and lifecycle (revoked/expired)
+ * checks as {@link requireApiKeyScope}. Returns the key record so the caller
+ * can enforce a scope explicitly and return a stable 403 when it is missing.
+ * Returns `null` on any auth failure; the caller is responsible for returning
+ * a 401. A `RateLimitResult` is returned when the IP is rate-limited.
+ */
+export async function authenticateApiKey(
+  request: NextRequest
+): Promise<
+  | AuthenticatedApiKey
+  | { rateLimited: true; result: { allowed: false; retryAfter: number; remaining: number } }
+  | null
+> {
+  // ── 1. Rate-limit by IP before touching the DB ──────────────────────────
+  const ip = extractClientIp(request);
+  const rl = checkRateLimit(`api-key:${ip}`, API_KEY_RATE_LIMIT);
+  if (!rl.allowed) {
+    return { rateLimited: true, result: rl as { allowed: false; retryAfter: number; remaining: number } };
+  }
 
-/* … truncated 6643 chars — edit only what you need near the top … */
+  // ── 2. Extract bearer token ──────────────────────────────────────────────
+  const authHeader = request.headers.get("authorization") ?? "";
+  const raw = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+
+  if (!raw || !isValidApiKeyFormat(raw)) {
+    return null;
+  }
+
+  // ── 3. Hash and look up ──────────────────────────────────────────────────
+  const keyHash = hashApiKey(raw);
+
+  let key: {
+    id: string;
+    name: string;
+    scopes: string[];
+    createdById: string;
+    maintainerOrgId: string;
+    revokedAt: Date | null;
+    expiresAt: Date | null;
+  } | null;
+
+  try {
+    key = await prisma.apiKey.findUnique({
+      where: { keyHash },
+      select: {
+        id: true,
+        name: true,
+        scopes: true,
+        createdById: true,
+        maintainerOrgId: true,
+        revokedAt: true,
+        expiresAt: true,
+      },
+    });
+  } catch {
+    // DB error: fail closed.
+    return null;
+  }
+
+  if (!key) {
+    return null;
+  }
+
+  // ── 4. Lifecycle checks ───────────────────────────────────────────────────
+  const now = new Date();
+
+  if (key.revokedAt) {
+    await recordAuditLog({
+      action: "api_key.use_rejected",
+      targetId: key.id,
+      targetLabel: key.name,
+      metadata: { reason: "revoked" },
+    });
+    return null;
+  }
+
+  if (key.expiresAt && key.expiresAt <= now) {
+    await recordAuditLog({
+      action: "api_key.use_rejected",
+      targetId: key.id,
+      targetLabel: key.name,
+      metadata: { reason: "expired" },
+    });
+    return null;
+  }
+
+  // ── 5. Update lastUsedAt (best-effort) ────────────────────────────────────
+  try {
+    await prisma.apiKey.update({
+      where: { id: key.id },
+      data: { lastUsedAt: now },
+    });
+  } catch {
+    // Non-fatal: auth already succeeded.
+  }
+
+  // ── 6. Audit successful usage ──────────────────────────────────────────────
+  // Log key id, name, and the route path so maintainers can query usage by
+  // key name.  The raw token is never forwarded — only the stable metadata
+  // fields that the ARCHITECTURE.md redaction policy allows.
+  await recordAuditLog({
+    action: "api_key.used",
+    actorId: key.createdById,
+    actorLogin: `api-key:${key.name}`,
+    targetId: key.id,
+    targetLabel: key.name,
+    metadata: {
+      route: request.nextUrl?.pathname ?? request.url ?? null,
+      keyId: key.id,
+      // outcome is always "allowed" here — rejected paths return early above.
+      outcome: "allowed",
+    },
+  });
+
+  return {
+    id: key.id,
+    name: key.name,
+    scopes: key.scopes,
+    createdById: key.createdById,
+    maintainerOrgId: key.maintainerOrgId,
+  };
+}
+
+/**
+ * Authenticate an API key and enforce a single required scope.
+ *
+ * Returns the key record on success, `null` on auth failure, a
+ * `{ rateLimited: true }` marker when the IP is rate-limited, or a
+ * `{ forbidden: true, reason }` marker when the key is missing the scope.
+ * Routes map these markers to 429/403 responses so the least-privilege
+ * matrix is deterministic and testable.
+ */
+export async function requireApiKeyScope(
+  request: NextRequest,
+  required: ApiKeyScope
+): Promise<
+  | AuthenticatedApiKey
+  | { rateLimited: true; result: { allowed: false; retryAfter: number; remaining: number } }
+  | { forbidden: true; reason: ApiKeyScopeRejection; required: ApiKeyScope }
+  | null
+> {
+  const auth = await authenticateApiKey(request);
+
+  if (auth === null) {
+    return null;
+  }
+
+  if ("rateLimited" in auth) {
+    return auth;
+  }
+
+  const check = enforceApiKeyScope(auth, required);
+  if (!check.ok) {
+    await recordAuditLog({
+      action: "api_key.use_rejected",
+      targetId: auth.id,
+      targetLabel: auth.name,
+      metadata: { reason: check.reason, required },
+    });
+    return { forbidden: true, reason: check.reason, required };
+  }
+
+  return auth;
+}
+
+/**
+ * Build the standard 403 response emitted by routes that use the simpler
+ * `authenticateApiKey` + explicit scope guard pattern (rather than
+ * `requireApiKeyScope`).
+ *
+ * Returns a stable, machine-readable body so clients and tests can assert on
+ * the shape without coupling to a human-readable string:
+ *
+ * ```json
+ * { "error": "Forbidden: API key lacks the required scope",
+ *   "code": "insufficient_scope",
+ *   "requiredScope": "export:read" }
+ * ```
+ *
+ * This function is exported so routes that call `hasScope()` directly can
+ * return a consistent error rather than constructing the body themselves.
+ */
+export function insufficientScopeResponse(required: ApiKeyScope): NextResponse {
+  return NextResponse.json(
+    {
+      error: "Forbidden: API key lacks the required scope",
+      code: "insufficient_scope",
+      requiredScope: required,
+    },
+    { status: 403 }
+  );
+}
+

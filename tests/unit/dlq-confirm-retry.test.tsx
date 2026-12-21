@@ -152,4 +152,33 @@ describe("DeadLetterQueuePage — ConfirmDialog before DLQ retry", () => {
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     });
   });
+
+  it("announces success, and on failure closes the dialog, explains and allows a new attempt", async () => {
+    const user = userEvent.setup();
+    const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>;
+    const succeed = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/retry")) throw new TypeError("Failed to fetch");
+      return succeed(input);
+    });
+    renderWithClient(<DeadLetterQueuePage />);
+
+    const retry = async () => {
+      await user.click(await screen.findByTestId("retry-job-job-failed-123"));
+      await user.click(screen.getByTestId("confirm-dialog-confirm"));
+    };
+
+    await retry();
+    const failure =
+      "Could not reach the server. Check your connection and try again.";
+    expect(await screen.findByText(failure)).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    fetchMock.mockImplementation(succeed);
+    await retry();
+    expect(
+      await screen.findByText("Job job-failed-123 was re-queued.")
+    ).toBeInTheDocument();
+    expect(screen.queryByText(failure)).not.toBeInTheDocument();
+  });
 });

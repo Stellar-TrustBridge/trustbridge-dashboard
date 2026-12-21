@@ -178,49 +178,53 @@ export function OrgSwitcher({ className }: { className?: string }) {
 
       {open && (
         <div
-          id={`org-switcher-menu-${titleId}`}
-          role="menu"
-          aria-label="Switch maintainer org"
-          data-testid="org-switcher-menu"
-          onKeyDown={handleKeyDown}
           className={cn(
             "absolute right-0 top-full z-50 mt-1 min-w-[12rem] rounded-lg border",
             "bg-card p-1 shadow-lg"
           )}
         >
-          <p className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-            Switch org
-          </p>
-          {availableOrgs.map((org) => {
-            const isActive = org === activeOrg;
-            return (
-              <button
-                key={org}
-                type="button"
-                role="menuitemradio"
-                aria-checked={isActive}
-                data-testid={`org-option-${org}`}
-                disabled={switching}
-                onClick={() => void switchOrg(org)}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm",
-                  "transition-colors hover:bg-muted focus:bg-muted focus:outline-none",
-                  isActive && "font-medium text-foreground",
-                  !isActive && "text-muted-foreground"
-                )}
-              >
-                <Check
+          <div
+            id={`org-switcher-menu-${titleId}`}
+            role="menu"
+            aria-label="Switch maintainer org"
+            data-testid="org-switcher-menu"
+            onKeyDown={handleKeyDown}
+          >
+            <p className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+              Switch org
+            </p>
+            {availableOrgs.map((org) => {
+              const isActive = org === activeOrg;
+              return (
+                <button
+                  key={org}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={isActive}
+                  data-testid={`org-option-${org}`}
+                  disabled={switching}
+                  onClick={() => void switchOrg(org)}
                   className={cn(
-                    "h-3.5 w-3.5 shrink-0",
-                    isActive ? "opacity-100" : "opacity-0"
+                    "flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm",
+                    "transition-colors hover:bg-muted focus:bg-muted focus:outline-none",
+                    isActive && "font-medium text-foreground",
+                    !isActive && "text-muted-foreground"
                   )}
-                  aria-hidden="true"
-                />
-                <span className="truncate">{org}</span>
-              </button>
-            );
-          })}
+                >
+                  <Check
+                    className={cn(
+                      "h-3.5 w-3.5 shrink-0",
+                      isActive ? "opacity-100" : "opacity-0"
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{org}</span>
+                </button>
+              );
+            })}
+          </div>
 
+          {/* Outside the menu: role="menu" may only contain menu items. */}
           {error && (
             <p
               role="alert"

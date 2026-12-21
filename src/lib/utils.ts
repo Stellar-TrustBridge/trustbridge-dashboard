@@ -5,6 +5,13 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** `fetch().catch()` handler: replaces "Failed to fetch" with what to do next. */
+export function throwNetworkError(): never {
+  throw new Error(
+    "Could not reach the server. Check your connection and try again."
+  );
+}
+
 export function formatRelativeTime(date: Date | string | null): string {
   if (!date) return "Never";
   const d = typeof date === "string" ? new Date(date) : date;
@@ -46,7 +53,8 @@ export function clampPercent(value: number): number {
 }
 
 export function calculatePercent(part: number, total: number): number {
-  return total <= 0 ? 0 : clampPercent((part / total) * 100);
+  if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0) return 0;
+  return clampPercent((part / total) * 100);
 }
 
 export function formatGithubHandle(username: string): string {

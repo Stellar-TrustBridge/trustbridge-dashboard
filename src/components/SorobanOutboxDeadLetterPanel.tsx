@@ -13,7 +13,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { formatRelativeTime } from "@/lib/utils";
+import { formatRelativeTime, throwNetworkError } from "@/lib/utils";
 
 interface SorobanOutboxDeadLetter {
   id: string;
@@ -48,7 +48,7 @@ export function SorobanOutboxDeadLetterPanel() {
       const response = await fetch(
         `/api/soroban/outbox/dlq/${encodeURIComponent(id)}/replay`,
         { method: "POST" }
-      );
+      ).catch(throwNetworkError);
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as
           | { error?: string }
@@ -66,6 +66,9 @@ export function SorobanOutboxDeadLetterPanel() {
       );
       void queryClient.invalidateQueries({ queryKey: ["soroban-outbox", "dlq"] });
     },
+    // Close the modal so the error is not hidden behind its backdrop, and so
+    // a second attempt starts from a fresh confirmation.
+    onError: () => setItemToReplay(null),
   });
 
   const items = deadLettersQuery.data?.items ?? [];

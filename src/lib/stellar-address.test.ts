@@ -1,3 +1,4 @@
+import { Keypair, StrKey } from "stellar-sdk";
 import { describe, expect, it } from "vitest";
 
 import { isValidGAddress, normalizeGAddress } from "@/lib/stellar-address";
@@ -24,5 +25,33 @@ describe("stellar-address", () => {
 
   it("normalizes whitespace", () => {
     expect(normalizeGAddress(`  ${VALID}\n`)).toBe(VALID);
+  });
+});
+
+describe("isValidGAddress without stellar-sdk", () => {
+  it("accepts generated keys and agrees with StrKey on corrupted ones", () => {
+    for (let i = 0; i < 100; i += 1) {
+      const address = Keypair.random().publicKey();
+      expect(isValidGAddress(address)).toBe(true);
+
+      const at = 1 + (i % 55);
+      const swapped = address[at] === "A" ? "B" : "A";
+      const corrupted = address.slice(0, at) + swapped + address.slice(at + 1);
+      expect(isValidGAddress(corrupted)).toBe(
+        StrKey.isValidEd25519PublicKey(corrupted)
+      );
+    }
+  });
+
+  it("rejects secret, muxed, truncated and lowercase values", () => {
+    const key = Keypair.random();
+    for (const value of [
+      key.secret(),
+      `M${key.publicKey().slice(1)}`,
+      key.publicKey().slice(0, -1),
+      key.publicKey().toLowerCase(),
+    ]) {
+      expect(isValidGAddress(value)).toBe(false);
+    }
   });
 });

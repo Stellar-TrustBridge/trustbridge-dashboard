@@ -14,7 +14,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { formatRelativeTime } from "@/lib/utils";
+import { formatRelativeTime, throwNetworkError } from "@/lib/utils";
 
 interface FailedJob {
   id: string;
@@ -35,6 +35,7 @@ interface DlqResponse {
 export default function DeadLetterQueuePage() {
   const queryClient = useQueryClient();
   const [jobToRetry, setJobToRetry] = useState<FailedJob | null>(null);
+  const [retryNotice, setRetryNotice] = useState<string | null>(null);
 
   const dlqQuery = useQuery({
     queryKey: ["queue", "dlq"],
@@ -54,19 +55,23 @@ export default function DeadLetterQueuePage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({}),
         },
-      );
+      ).catch(throwNetworkError);
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as
           | { error?: string }
           | null;
-        throw new Error(body?.error ?? "Retry failed");
+        throw new Error(body?.error ?? "Retry failed. Try again.");
       }
       return (await response.json()) as { job: { id: string } };
     },
-    onSuccess: () => {
+    onSuccess: (_result, jobId) => {
       setJobToRetry(null);
+      setRetryNotice(`Job ${jobId} was re-queued.`);
       void queryClient.invalidateQueries({ queryKey: ["queue", "dlq"] });
     },
+    // Close the modal so the error below is not hidden behind its backdrop,
+    // and so a second attempt starts from a fresh confirmation.
+    onError: () => setJobToRetry(null),
   });
 
   const jobs = dlqQuery.data?.jobs ?? [];
@@ -101,6 +106,11 @@ export default function DeadLetterQueuePage() {
       {retryMutation.isError ? (
         <p className="mb-4 text-sm text-destructive" role="alert">
           {(retryMutation.error as Error).message}
+        </p>
+      ) : null}
+      {retryNotice ? (
+        <p className="mb-4 text-sm text-muted-foreground" role="status">
+          {retryNotice}
         </p>
       ) : null}
 
@@ -144,7 +154,11 @@ export default function DeadLetterQueuePage() {
                 </div>
                 <Button
                   size="sm"
-                  onClick={() => setJobToRetry(job)}
+                  onClick={() => {
+                    setRetryNotice(null);
+                    retryMutation.reset();
+                    setJobToRetry(job);
+                  }}
                   disabled={
                     retryMutation.isPending &&
                     retryMutation.variables === job.id
