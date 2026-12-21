@@ -27,6 +27,10 @@ describe("src/app/layout.tsx", () => {
     expect(source).toContain("Skip to main content");
   });
 
+  it("sets the initial document language", () => {
+    expect(source).toContain('<html lang="en"');
+  });
+
   it("puts the skip link before the app shell", () => {
     // It has to be the first focusable element, or it is not a skip link.
     expect(source.indexOf('href="#main-content"')).toBeLessThan(

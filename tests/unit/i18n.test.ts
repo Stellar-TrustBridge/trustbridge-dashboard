@@ -265,6 +265,7 @@ describe('I18nProvider — default locale first paint (#514)', () => {
         readLocale('es').dashboard.title,
       ),
     );
+    expect(document.documentElement.lang).toBe('es');
   });
 
   it('async locale switch still loads the pt bundle', async () => {

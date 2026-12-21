@@ -15,7 +15,7 @@
  * would still flash untranslated keys on the first paint, so the initial
  * state is used instead.
  */
-import React, { ReactNode, useRef, useState } from 'react';
+import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import {
   SUPPORTED_LOCALES,
   SupportedLocale,
@@ -68,6 +68,10 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps) {
   // not overwrite the messages of a newer selection (rapid locale toggles
   // would otherwise race setState and land the wrong bundle).
   const loadIdRef = useRef(0);
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
 
   const handleSetLocale = async (newLocale: SupportedLocale) => {
     const resolved = resolveLocale(newLocale);

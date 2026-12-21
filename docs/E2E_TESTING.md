@@ -1,8 +1,9 @@
 # End-to-End Testing
 
 Playwright drives the dashboard in a real Chromium against a locally-started
-Next.js dev server. Everything the app would reach over the network — GitHub,
-Horizon, the database, the Freighter extension — is mocked.
+Next.js dev server. GitHub, Horizon, and the Freighter extension are mocked.
+The profile E2E suite seeds and removes its own rows in the configured
+PostgreSQL test database; other specs intercept the app API.
 
 ```bash
 npx playwright test                     # all specs
@@ -14,13 +15,44 @@ npx playwright show-report              # last run
 | Spec | Journey |
 | --- | --- |
 | `tests/e2e/register.spec.ts` | Contributor registration: sign in, paste an address, read the readiness result, save, copy the Freighter proof. |
+| `tests/e2e/home-register.spec.ts` | Home and registration journeys (#954): signed-out CTA, signed-in registration status, maintainer dashboard link, maintainer-denial message, and the maintenance banner. |
 | `tests/e2e/register-happy-path.spec.ts` | Register happy path with mocked Horizon (#556): drives the full UI flow for all three Horizon account archetypes (FUNDED→ready, LOW_BALANCE→low_reserve, NO_TRUSTLINE→not_ready) using `HORIZON_TEST_ACCOUNTS` from `tests/mocks/horizon-fixtures.ts` as canonical addresses. Covers address-check request payload, readiness badge, save→confirmation→card update, and address-switching scenarios. |
+| `tests/e2e/profile.spec.ts` | Public profile privacy (#955): seeds a public and private profile, asserts public fields and address privacy, checks private/unknown 404s, and runs the serious-impact axe gate. |
 | `tests/e2e/readiness-recheck.spec.ts` | Readiness fail → fund/trustline → Action recheck pass (#786): starts from an unfunded account, asserts the readiness badge reports `not_ready` with reason `account_unfunded`, flips the mocked Horizon account to funded, clicks the Action recheck control, and asserts the badge flips to `ready`. Also covers the still-unfunded, missing-trustline, and rate-limited failure paths. See below. |
-| `tests/e2e/maintainer.spec.ts` | Maintainer dashboard: access control, contributor table, re-check, metrics, settings. |
+| `tests/e2e/maintainer.spec.ts` | Maintainer dashboard: access control, contributor table, metrics loading/empty/populated states (#956), re-check, and settings. |
 | `tests/e2e/dlq-retry.spec.ts` | Dead-letter retry on `/dashboard/queue` (issue #958): lists a failed job, retries it through the confirm dialog, sees the confirmation and the updated list. Also covers dismissing the dialog and three failure paths. See below. |
 | `tests/e2e/status.spec.ts` | Public health page (`/status`, issue #384): loads without auth, renders the heading, timestamp, overall banner and component checks, and refreshes via the "Check now" control against a mocked `/api/health`. |
 | `tests/e2e/settings-feature-flags.spec.ts` | Feature-flag panel on `/dashboard/settings` (issue #510): renders mocked flags with their keys, sources and enabled/disabled states, plus the loading, empty, error (HTTP 500) and re-request states. `GET /api/settings/feature-flags` resolves the deployment's real `FEATURE_*` environment, so every case intercepts it — see below. |
 | `tests/e2e/maintainer-a11y.spec.ts` | Accessibility gate for the maintainer settings page and the Wave prep / disputes sections (issue #511): runs axe against `/dashboard/settings`, the Wave prep workspace and the disputes panel, fails on serious/critical violations, and asserts keyboard focus order reaches the primary actions. |
+
+### Layout, landing page, profile, and metrics coverage
+
+Run the page-level regression suites with:
+
+```bash
+npx playwright test tests/e2e/home-register.spec.ts
+npx playwright test tests/e2e/maintainer.spec.ts -g "metrics"
+npx playwright test tests/e2e/profile.spec.ts
+```
+
+The profile suite uses `E2E_DATABASE_URL` (or `DATABASE_URL`) and expects the
+database to have the Prisma schema applied. Its setup creates two deterministic
+`e2e-*` users in the `default` org and its teardown removes only those users.
+The application's configured database role must be able to access that org
+under the normal `app.maintainer_org_id` RLS setting.
+
+The maintenance-banner case is skipped in a normal run because maintenance
+mode is an application-start environment setting. To run that case, use:
+
+```bash
+MAINTENANCE=1 npx playwright test tests/e2e/home-register.spec.ts -g "maintenance mode"
+```
+
+The DashboardLayout content and RootLayout language/skip-link contract are
+covered by `src/app/dashboard/layout.test.tsx`, `tests/unit/layout-landmarks.test.ts`,
+and `tests/unit/i18n.test.ts`; middleware auth redirects and multi-org
+switcher visibility are covered by the existing middleware and OrgSwitcher
+tests.
 
 ### Unit tests for client-side progress hook
 
