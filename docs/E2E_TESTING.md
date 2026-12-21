@@ -19,8 +19,10 @@ not already set. E2E authentication cookies are signed with `NEXTAUTH_SECRET`;
 do not use production credentials for browser tests.
 
 The `profile.spec.ts` cases mock the public profile API for public, private, and
-unknown users. The shared `axe-baseline.ts` helper fails on serious or critical
-accessibility violations.
+unknown users. `maintainer.spec.ts` mocks the contributors API to cover metrics
+loading, empty, populated, and failure states, plus authorization denial. The
+shared `axe-baseline.ts` helper fails on serious or critical accessibility
+violations.
 
 CI installs Chromium with `npx playwright install --with-deps chromium`, then
 runs `npm run test:e2e`.
