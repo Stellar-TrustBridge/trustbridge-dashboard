@@ -73,9 +73,25 @@ function ChangeBadge({ change }: { change: DiffEntry["change"] }) {
   }
 }
 
-export function SnapshotDiffPanel() {
-  const [oldSnap, setOldSnap] = useState<UploadState>(emptyState);
-  const [newSnap, setNewSnap] = useState<UploadState>(emptyState);
+export interface SnapshotDiffPanelProps {
+  initialOld?: { fileName: string; rows: SnapshotRow[] };
+  initialNew?: { fileName: string; rows: SnapshotRow[] };
+}
+
+export function SnapshotDiffPanel({
+  initialOld,
+  initialNew,
+}: SnapshotDiffPanelProps = {}) {
+  const [oldSnap, setOldSnap] = useState<UploadState>(
+    initialOld
+      ? { fileName: initialOld.fileName, raw: "", rows: initialOld.rows, error: null }
+      : emptyState
+  );
+  const [newSnap, setNewSnap] = useState<UploadState>(
+    initialNew
+      ? { fileName: initialNew.fileName, raw: "", rows: initialNew.rows, error: null }
+      : emptyState
+  );
   const [showUnchanged, setShowUnchanged] = useState(false);
   const oldInput = useRef<HTMLInputElement>(null);
   const newInput = useRef<HTMLInputElement>(null);
