@@ -36,6 +36,16 @@ export interface AddressHistoryPanelProps {
   csrfToken?: string;
 }
 
+export class AddressHistoryRequestError extends Error {
+  status?: number;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = "AddressHistoryRequestError";
+    this.status = status;
+  }
+}
+
 export async function fetchAddressHistory(
   csrfToken?: string,
   cursor?: string | null
@@ -48,7 +58,18 @@ export async function fetchAddressHistory(
     ? `/api/address-history?cursor=${encodeURIComponent(cursor)}`
     : "/api/address-history";
   const response = await fetch(url, { headers });
-  if (!response.ok) throw new Error("Failed to load address history");
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new AddressHistoryRequestError(
+        "You do not have permission to view this address history.",
+        response.status
+      );
+    }
+    throw new AddressHistoryRequestError(
+      "Failed to load address history",
+      response.status
+    );
+  }
   return (await response.json()) as AddressHistoryResponse;
 }
 
@@ -65,6 +86,8 @@ export function AddressHistoryPanel({
   });
 
   const entries = historyQuery.data?.pages.flatMap((page) => page.history) ?? [];
+  const error = historyQuery.error as AddressHistoryRequestError | null;
+  const isPermissionError = error?.status === 401 || error?.status === 403;
 
   return (
     <Card className={cn("border-stellar-purple/20", className)} data-testid="address-history-panel">
@@ -83,6 +106,7 @@ export function AddressHistoryPanel({
           <div
             className="flex items-center justify-center py-10 text-muted-foreground"
             role="status"
+            aria-live="polite"
             data-testid="address-history-loading"
           >
             <Loader2 className="mr-2 h-5 w-5 animate-spin" aria-hidden="true" />
@@ -91,13 +115,29 @@ export function AddressHistoryPanel({
         )}
 
         {historyQuery.isError && (
-          <p
-            className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-destructive"
+          <div
+            className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-3 text-destructive"
             role="alert"
             data-testid="address-history-error"
           >
-            Could not load your address history. Try refreshing the page.
-          </p>
+            <p>
+              {isPermissionError
+                ? "You do not have permission to view this address history."
+                : "Could not load your address history. Check your connection and try again."}
+            </p>
+            {!isPermissionError && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                data-testid="address-history-retry"
+                onClick={() => void historyQuery.refetch()}
+              >
+                Retry
+              </Button>
+            )}
+          </div>
         )}
 
         {!historyQuery.isLoading && !historyQuery.isError && entries.length === 0 && (
@@ -120,32 +160,42 @@ export function AddressHistoryPanel({
         )}
 
         {!historyQuery.isLoading && !historyQuery.isError && entries.length > 0 && (
-          <ul className="space-y-3" data-testid="address-history-list">
-            {entries.map((entry, index) => (
-              <li
-                key={`${entry.recordedAt}-${index}`}
-                className="rounded-lg border bg-card/50 px-3 py-2"
-                data-testid="address-history-entry"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-medium">
-                    {CHANGE_TYPE_LABEL[entry.changeType] ?? entry.changeType}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {formatRelativeTime(entry.recordedAt)}
-                  </span>
-                </div>
-                <p
-                  className="mt-1 font-mono text-xs text-muted-foreground break-all"
-                  title={entry.addressRedacted ? undefined : entry.stellarAddress}
-                >
-                  {entry.addressRedacted
-                    ? entry.stellarAddress
-                    : shortenAddress(entry.stellarAddress)}
-                </p>
-              </li>
-            ))}
-          </ul>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm" data-testid="address-history-table">
+              <caption className="sr-only">Registered Stellar address history</caption>
+              <thead>
+                <tr className="border-b text-xs text-muted-foreground">
+                  <th scope="col" className="px-3 py-2 font-medium">Change</th>
+                  <th scope="col" className="px-3 py-2 font-medium">Address</th>
+                  <th scope="col" className="px-3 py-2 font-medium">When</th>
+                </tr>
+              </thead>
+              <tbody data-testid="address-history-list">
+                {entries.map((entry, index) => (
+                  <tr
+                    key={`${entry.recordedAt}-${index}`}
+                    className="border-b last:border-0"
+                    data-testid="address-history-entry"
+                  >
+                    <td className="px-3 py-2 font-medium">
+                      {CHANGE_TYPE_LABEL[entry.changeType] ?? entry.changeType}
+                    </td>
+                    <td
+                      className="px-3 py-2 font-mono text-xs text-muted-foreground break-all"
+                      title={entry.addressRedacted ? undefined : entry.stellarAddress}
+                    >
+                      {entry.addressRedacted
+                        ? entry.stellarAddress
+                        : shortenAddress(entry.stellarAddress)}
+                    </td>
+                    <td className="px-3 py-2 text-xs text-muted-foreground">
+                      {formatRelativeTime(entry.recordedAt)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
 
         {historyQuery.hasNextPage && (
