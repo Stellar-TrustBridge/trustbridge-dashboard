@@ -21,6 +21,12 @@
 | [PERFORMANCE_TESTING.md](./PERFORMANCE_TESTING.md) | k6 smoke tests and load testing guide |
 | [PWA.md](./PWA.md) | PWA manifest, service worker shell caching, offline banner, security notes |
 | [NOTIFICATION_PREFERENCES.md](./NOTIFICATION_PREFERENCES.md) | Digest/dispute mail preference defaults and API |
+| [CRON_EXPORT.md](./CRON_EXPORT.md) | Automated nightly treasury contributor CSV export via `POST /api/cron/export` |
+| [DIGEST.md](./DIGEST.md) | Maintainer cron email digest summarizing pending payouts and open disputes |
+| [BADGE_PARITY.md](./BADGE_PARITY.md) | Shared readiness status and Action state alias theme table for dashboard SVG badges |
+| [CHECKLIST_IDEMPOTENCY.md](./CHECKLIST_IDEMPOTENCY.md) | Optional `Idempotency-Key` header support for `PATCH /api/register/checklist` |
+| [ACTION_LOOKUP_CACHE.md](./ACTION_LOOKUP_CACHE.md) | Timeout-budget and caching behavior of `lookupActions` across org repositories |
+| [SECURITY_POLINRIDER.md](./SECURITY_POLINRIDER.md) | Read-only scanner for indicators associated with the PolinRider supply-chain campaign |
 
 ## i18n pattern (#515)
 
