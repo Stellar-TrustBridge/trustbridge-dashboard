@@ -73,7 +73,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    if (!canAccessExportRoute(apiKeyAuth.scopes, "contributors/export/csv")) {
+    if (!canAccessExportRoute(apiKeyAuth.scopes, "contributors/export/csv", "GET")) {
       return insufficientScopeResponse("export:read");
     }
 
