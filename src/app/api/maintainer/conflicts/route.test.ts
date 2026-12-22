@@ -9,6 +9,7 @@ vi.mock("@/lib/auth", () => ({
 }));
 
 vi.mock("@/lib/maintainers", () => ({
+  getMaintainerContext: vi.fn(),
   isMaintainer: vi.fn(),
   listRegistrationConflicts: vi.fn(),
 }));
@@ -22,7 +23,11 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 import { getServerSession } from "next-auth";
-import { isMaintainer, listRegistrationConflicts } from "@/lib/maintainers";
+import {
+  getMaintainerContext,
+  isMaintainer,
+  listRegistrationConflicts,
+} from "@/lib/maintainers";
 import { prisma } from "@/lib/prisma";
 import { GET } from "./route";
 
@@ -44,10 +49,16 @@ describe("GET /api/maintainer/conflicts", () => {
   });
 
   it("returns list of conflicts for maintainers", async () => {
-    vi.mocked(getServerSession).mockResolvedValueOnce({
+    const session = {
       user: { id: "maintainer-1" },
-    } as any);
+    } as any;
+    vi.mocked(getServerSession).mockResolvedValueOnce(session);
     vi.mocked(isMaintainer).mockResolvedValueOnce(true);
+    vi.mocked(getMaintainerContext).mockReturnValueOnce({
+      maintainerOrgId: "default",
+      isMaintainer: true,
+      userId: "maintainer-1",
+    });
     vi.mocked(listRegistrationConflicts).mockResolvedValueOnce([
       {
         id: "conflict-1",
@@ -64,5 +75,9 @@ describe("GET /api/maintainer/conflicts", () => {
     const body = await res.json();
     expect(body.conflicts).toHaveLength(1);
     expect(body.conflicts[0].id).toBe("conflict-1");
+    expect(getMaintainerContext).toHaveBeenCalledWith(session);
+    expect(listRegistrationConflicts).toHaveBeenCalledWith({
+      maintainerOrgId: "default",
+    });
   });
 });
