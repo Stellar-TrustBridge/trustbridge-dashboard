@@ -443,8 +443,8 @@ export function resetRegistrationMetrics(): void {
  */
 export function renderRegistrationMetrics(): string {
   const lines: string[] = [];
-  for (const [key, value] of registrationMetrics.entries()) {
+  registrationMetrics.forEach((value, key) => {
     lines.push(`${key} ${value}`);
-  }
+  });
   return lines.length > 0 ? `${lines.join("\n")}\n` : "";
 }
