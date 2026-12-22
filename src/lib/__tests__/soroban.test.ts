@@ -1,120 +1,135 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { simulateContractReadString } from '../soroban';
+import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// Minimal ScVal helpers matching the shape returned by Soroban RPC.
-const stringScVal = (value: string) => ({
-  switch: () => 'scvString',
-  str: () => ({ toString: () => value }),
+const { mockSimulateTransaction, mockIsSimulationError } = vi.hoisted(() => ({
+  mockSimulateTransaction: vi.fn(),
+  mockIsSimulationError: vi.fn(),
+}));
+
+vi.mock("stellar-sdk", () => {
+  class FakeServer {
+    simulateTransaction = mockSimulateTransaction;
+  }
+  class FakeAccount {
+    constructor(public address: string, public seq: string) {}
+  }
+  class FakeContract {
+    constructor(public id: string) {}
+    call() {
+      return { fn: "call" };
+    }
+  }
+  class FakeTransactionBuilder {
+    addOperation() {
+      return this;
+    }
+    setTimeout() {
+      return this;
+    }
+    build() {
+      return { built: true };
+    }
+  }
+  return {
+    rpc: {
+      Server: FakeServer,
+      Api: { isSimulationError: mockIsSimulationError },
+    },
+    scValToNative: (v: unknown) => v,
+    nativeToScVal: (v: unknown) => v,
+    Contract: FakeContract,
+    TransactionBuilder: FakeTransactionBuilder,
+    Account: FakeAccount,
+  };
 });
 
-const u32ScVal = (value: number) => ({
-  switch: () => 'scvU32',
-  u32: () => value,
-});
+import { simulateContractReadString, SorobanReadError } from "../soroban";
 
-const makeRpc = (overrides: Record<string, unknown> = {}) => ({
-  simulateTransaction: vi.fn(),
-  getNetwork: vi.fn(),
-  ...overrides,
-});
-
-describe('simulateContractReadString', () => {
-  const originalFetch = global.fetch;
-
+describe("simulateContractReadString", () => {
   beforeEach(() => {
-    vi.restoreAllMocks();
+    mockSimulateTransaction.mockReset();
+    mockIsSimulationError.mockReset();
+    mockIsSimulationError.mockReturnValue(false);
   });
 
-  afterEach(() => {
-    global.fetch = originalFetch;
-  });
-
-  it('returns the string value for a string ScVal result', async () => {
-    const rpc = makeRpc({
-      simulateTransaction: vi.fn().mockResolvedValue({
-        result: { retval: stringScVal('hello-world') },
-        error: undefined,
-      }),
+  it("returns the string value for a successful simulation", async () => {
+    mockSimulateTransaction.mockResolvedValue({
+      result: { retval: "hello-world" },
     });
 
-    const result = await simulateContractReadString(rpc as any, {
-      contractId: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM',
-      method: 'name',
-      args: [],
-    });
+    const result = await simulateContractReadString(
+      "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+      "name",
+      []
+    );
 
-    expect(result).toBe('hello-world');
-    expect(rpc.simulateTransaction).toHaveBeenCalledTimes(1);
+    expect(result).toBe("hello-world");
+    expect(mockSimulateTransaction).toHaveBeenCalledTimes(1);
   });
 
-  it('throws a typed error when the ScVal result is not a string', async () => {
-    const rpc = makeRpc({
-      simulateTransaction: vi.fn().mockResolvedValue({
-        result: { retval: u32ScVal(42) },
-        error: undefined,
-      }),
+  it("throws a typed error when the decoded result is not a string", async () => {
+    mockSimulateTransaction.mockResolvedValue({
+      result: { retval: 42 },
     });
 
     await expect(
-      simulateContractReadString(rpc as any, {
-        contractId: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM',
-        method: 'totalSupply',
-        args: [],
-      }),
-    ).rejects.toThrow(/non-string|unexpected/i);
+      simulateContractReadString(
+        "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+        "totalSupply",
+        []
+      )
+    ).rejects.toMatchObject({
+      name: "SorobanReadError",
+      code: "NON_STRING_RESULT",
+    });
   });
 
-  it('throws a typed error when simulation returns an RPC error', async () => {
-    const rpc = makeRpc({
-      simulateTransaction: vi.fn().mockResolvedValue({
-        result: undefined,
-        error: { code: -32600, message: 'simulation failed' },
-      }),
+  it("throws a typed error when simulation returns an RPC error", async () => {
+    mockSimulateTransaction.mockResolvedValue({
+      error: "HostError: simulation failed",
     });
+    mockIsSimulationError.mockReturnValue(true);
 
     await expect(
-      simulateContractReadString(rpc as any, {
-        contractId: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM',
-        method: 'name',
-        args: [],
-      }),
-    ).rejects.toThrow(/simulation failed/i);
+      simulateContractReadString(
+        "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+        "name",
+        []
+      )
+    ).rejects.toMatchObject({
+      name: "SorobanReadError",
+      code: "SIMULATION_ERROR",
+    });
   });
 
-  it('throws a typed error when the RPC call times out', async () => {
-    const rpc = makeRpc({
-      simulateTransaction: vi
-        .fn()
-        .mockRejectedValue(new Error('Request timed out')),
-    });
+  it("throws a typed error when the RPC call fails", async () => {
+    mockSimulateTransaction.mockRejectedValue(new Error("Request timed out"));
 
     await expect(
-      simulateContractReadString(rpc as any, {
-        contractId: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM',
-        method: 'name',
-        args: [],
-      }),
-    ).rejects.toThrow(/timed out/i);
+      simulateContractReadString(
+        "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+        "name",
+        []
+      )
+    ).rejects.toMatchObject({
+      name: "SorobanReadError",
+      code: "RPC_ERROR",
+    });
   });
 
-  it('throws a typed error when the network passphrase does not match', async () => {
-    const rpc = makeRpc({
-      getNetwork: vi.fn().mockResolvedValue({
-        passphrase: 'Wrong Network Passphrase',
-      }),
-      simulateTransaction: vi.fn().mockResolvedValue({
-        result: { retval: stringScVal('hello-world') },
-        error: undefined,
-      }),
-    });
+  it("throws MISSING_CONTRACT_ID for undefined, empty, whitespace, number, and object", async () => {
+    const badValues = [undefined, "", " ", 123, {}];
 
-    await expect(
-      simulateContractReadString(rpc as any, {
-        contractId: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM',
-        method: 'name',
-        args: [],
-        expectedPassphrase: 'Test SDF Network ; September 2015',
-      }),
-    ).rejects.toThrow(/passphrase|network/i);
+    for (const value of badValues) {
+      const err = await simulateContractReadString(
+        value as unknown as string,
+        "name",
+        []
+      ).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(SorobanReadError);
+      expect(err).toMatchObject({ code: "MISSING_CONTRACT_ID" });
+    }
+
+    expect(mockSimulateTransaction).not.toHaveBeenCalled();
   });
 });
