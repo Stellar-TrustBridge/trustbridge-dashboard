@@ -45,7 +45,11 @@ export function ErrorFallback({
   }, [error, title]);
 
   return (
-    <div className="mx-auto flex max-w-2xl flex-col items-center px-4 py-20 text-center sm:px-6">
+    <div
+      className="mx-auto flex max-w-2xl flex-col items-center px-4 py-20 text-center sm:px-6"
+      tabIndex={-1}
+      data-testid="error-boundary-fallback"
+    >
       <Card className="w-full border-destructive/30 bg-destructive/5">
         <CardHeader>
           <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-destructive/10">

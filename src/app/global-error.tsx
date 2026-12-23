@@ -40,7 +40,9 @@ export default function GlobalError({
     <html lang="en">
       <body className="flex min-h-screen items-center justify-center bg-background font-sans text-foreground">
         <div className="mx-auto max-w-md px-6 py-20 text-center">
-          <h1 className="text-2xl font-semibold">Something went wrong</h1>
+          <h1 className="text-2xl font-semibold" tabIndex={-1}>
+            Something went wrong
+          </h1>
           <p className="mt-2 text-muted-foreground">
             {classification.message}
           </p>
