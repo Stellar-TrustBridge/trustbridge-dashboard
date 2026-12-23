@@ -86,6 +86,11 @@ visual changes by eye, in every state, without a database or Horizon.
 | Status | `MaintenanceBanner` | Scheduled maintenance, active maintenance, disabled (hidden) |
 | Status | `ErrorFallback` | With request ID, digest fallback, no reference ID (retry action) |
 
+| Forms | `DisputePanel` | Empty, validation error (role=alert summary), submitting, success with open dispute actions |
+| Forms | `ProfilePrivacyPanel` | Private (empty), validation/save error (role=alert), submitting, public success |
+| Forms | `ApiKeyPanel` | Empty, validation error (role=alert), submitting, success with one-time secret banner, load error |
+| Forms | `OutreachTemplateGenerator` | Empty, generated success, locale switch clears stale preview |
+
 ```bash
 npm run storybook                                      # browse on :6006
 npm run build-storybook                                # static build
