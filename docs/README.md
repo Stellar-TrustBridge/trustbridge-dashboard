@@ -21,6 +21,12 @@
 | [PERFORMANCE_TESTING.md](./PERFORMANCE_TESTING.md) | k6 smoke tests and load testing guide |
 | [PWA.md](./PWA.md) | PWA manifest, service worker shell caching, offline banner, security notes |
 | [NOTIFICATION_PREFERENCES.md](./NOTIFICATION_PREFERENCES.md) | Digest/dispute mail preference defaults and API |
+| [ACTION_LOOKUP_CACHE.md](./ACTION_LOOKUP_CACHE.md) | Timeout-budget behavior of action lookups in `src/lib/action-lookup.ts` |
+| [BADGE_PARITY.md](./BADGE_PARITY.md) | Dashboard SVG badge theme table shared by readiness statuses and Action state aliases |
+| [CHECKLIST_IDEMPOTENCY.md](./CHECKLIST_IDEMPOTENCY.md) | `Idempotency-Key` replay behavior for `PATCH /api/register/checklist` |
+| [CRON_EXPORT.md](./CRON_EXPORT.md) | Automated nightly treasury contributor export: setup, locking, and failure alerting |
+| [DIGEST.md](./DIGEST.md) | Maintainer email digest sections, dispute SLA breaches, and configuration |
+| [SECURITY_POLINRIDER.md](./SECURITY_POLINRIDER.md) | Read-only scanner for PolinRider supply-chain campaign indicators |
 
 ## i18n pattern (#515)
 
@@ -57,6 +63,12 @@ This directory contains the project documentation. Start with the top-level [REA
 - [CSRF](./CSRF.md) — cross-site request forgery protections.
 - [Audit Bundle Hashing](./AUDIT_BUNDLE_HASHING.md) — tamper-evident audit bundles.
 - [Registration Retention](./REGISTRATION_RETENTION.md) — registration data lifecycle.
+- [Action Lookup Cache](./ACTION_LOOKUP_CACHE.md) — timeout-budget behavior of `lookupActions` in `src/lib/action-lookup.ts`.
+- [Badge Parity](./BADGE_PARITY.md) — shared badge theme table for readiness statuses and Action state aliases.
+- [Checklist Idempotency](./CHECKLIST_IDEMPOTENCY.md) — `Idempotency-Key` replay for `PATCH /api/register/checklist`.
+- [Cron Export](./CRON_EXPORT.md) — nightly treasury CSV export run, its locking, and failure alerting.
+- [Digest](./DIGEST.md) — maintainer digest composition, SLA breaches, and delivery.
+- [PolinRider Security](./SECURITY_POLINRIDER.md) — read-only scanner for PolinRider supply-chain indicators.
 
 ## Docs path checker
 
