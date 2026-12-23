@@ -1,10 +1,34 @@
 import { CheckCircle2, XCircle, AlertTriangle } from "lucide-react";
 import type { HealthStatus } from "@/lib/health";
 
-export function StatusIcon({ status }: { status: HealthStatus }) {
-  if (status === "ok")
-    return <CheckCircle2 className="h-4 w-4 text-emerald-500" aria-hidden />;
-  if (status === "degraded")
-    return <AlertTriangle className="h-4 w-4 text-amber-500" aria-hidden />;
-  return <XCircle className="h-4 w-4 text-destructive" aria-hidden />;
+const labels: Record<HealthStatus, string> = {
+  ok: "Operational",
+  degraded: "Degraded",
+  error: "Outage",
+};
+
+export function StatusIcon({
+  status,
+  decorative = false,
+}: {
+  status: HealthStatus;
+  decorative?: boolean;
+}) {
+  const className =
+    status === "ok"
+      ? "h-4 w-4 text-emerald-500"
+      : status === "degraded"
+        ? "h-4 w-4 text-amber-500"
+        : "h-4 w-4 text-destructive";
+  const Icon =
+    status === "ok" ? CheckCircle2 : status === "degraded" ? AlertTriangle : XCircle;
+
+  return (
+    <Icon
+      className={className}
+      aria-hidden={decorative || undefined}
+      aria-label={decorative ? undefined : labels[status]}
+      role={decorative ? undefined : "img"}
+    />
+  );
 }

@@ -18,7 +18,7 @@ const labels: Record<HealthStatus, string> = {
 export function StatusBadge({ status }: { status: HealthStatus }) {
   return (
     <Badge className={`gap-1.5 ${variants[status]}`}>
-      <StatusIcon status={status} />
+      <StatusIcon status={status} decorative />
       {labels[status]}
     </Badge>
   );
