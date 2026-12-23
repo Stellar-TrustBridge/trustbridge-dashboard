@@ -179,7 +179,8 @@ export async function simulateContractReadString(
   method: string,
   args: unknown[] = []
 ): Promise<string> {
-  const trimmedContractId = contractId?.trim();
+  const trimmedContractId =
+    typeof contractId === "string" ? contractId.trim() : "";
 
   if (!trimmedContractId) {
     throw new SorobanReadError(

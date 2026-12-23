@@ -669,3 +669,7 @@ Invalid or expired cursors never silently restart at page 0. They return HTTP
 All export endpoints require a maintainer session or an API key with the
 `contributors:export` scope. Session-authenticated `POST` requests must include
 the `x-csrf-token` header (see `docs/CSRF.md`).
+
+## Address history panel
+
+The contributor-facing `AddressHistoryPanel` reads `/api/address-history` via cursor pagination (`cursor`, `nextCursor`, `hasMore`) and renders an accessible table with an announced loading state. A `401/403` response is surfaced as a permission message (not an empty history), while network/other failures show a retry action so transient errors can be recovered without a full page refresh.

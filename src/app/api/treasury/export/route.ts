@@ -7,7 +7,6 @@ import {
   API_KEY_RATE_LIMIT,
   authenticateApiKey,
   buildRateLimitHeaders,
-  hasScope,
   insufficientScopeResponse,
 } from "@/lib/api-key-auth";
 import { canAccessExportRoute } from "@/lib/api-key-scopes";
@@ -111,7 +110,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    if (!canAccessExportRoute(apiKeyAuth.scopes, "treasury/export")) {
+    if (!canAccessExportRoute(apiKeyAuth.scopes, "treasury/export", "GET")) {
       return insufficientScopeResponse("export:read");
     }
 
@@ -216,7 +215,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!canAccessExportRoute(apiKeyAuth.scopes, "treasury/export")) {
+    if (!canAccessExportRoute(apiKeyAuth.scopes, "treasury/export", "POST")) {
       return insufficientScopeResponse("export:read");
     }
 

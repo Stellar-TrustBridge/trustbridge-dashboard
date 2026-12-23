@@ -201,3 +201,7 @@ pair, measured ratio, business reason, named owner, and a fixed expiry date. An
 empty `Owner` or `Expiry` is not a valid exception. Prefer changing the colour
 stop to a compliant one (see the audited pairs in `src/components/ui/badge.tsx`)
 over adding a waiver.
+
+## Chart and diff story coverage
+
+Storybook stories in `src/stories/` cover `HorizonLatencyChart`, `SnapshotDiffPanel`, and `SorobanEventTimeline` with fixture-driven `Empty`, `Typical`, and `VeryLargeDataset` states. The chart/diff components expose screen-reader text alternatives: `HorizonLatencyChart` provides an sr-only latency summary and labelled metrics, while `SnapshotDiffPanel` and `SorobanEventTimeline` render accessible tables with captions and column headers.
