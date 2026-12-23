@@ -67,6 +67,71 @@ const networkFixture = {
 
 const sorobanFixture = { events: [], latestLedger: 0, errors: [] };
 const statsFixture = { totalContributors: 3, readyCount: 1, readyPercent: 33 };
+const queueHealthFixture = {
+  depth: 0,
+  failedCount: 0,
+  oldestPendingJobCreatedAt: null,
+  serverlessNotice: "",
+};
+
+function metricsFixture({
+  total = 3,
+  ready = 1,
+  auditActions = { "recheck.single": 3, "recheck.batch": 1 },
+  latency = { averageMs: 142, p50Ms: 120, p95Ms: 380, sampleCount: 45 },
+}: {
+  total?: number;
+  ready?: number;
+  auditActions?: Record<string, number>;
+  latency?: { averageMs: number; p50Ms: number; p95Ms: number; sampleCount: number };
+} = {}) {
+  return {
+    contributors: {
+      total,
+      ready,
+      readyPercent: total === 0 ? 0 : Math.round((ready / total) * 100),
+      byStatus: {
+        ready,
+        low_reserve: total - ready,
+        not_ready: 0,
+      },
+    },
+    horizonLatency: latency,
+    audit: {
+      recentEntries: Object.values(auditActions).reduce(
+        (sum, count) => sum + count,
+        0
+      ),
+      byAction: auditActions,
+      latestAt: "2026-07-25T10:00:00.000Z",
+    },
+    circuitBreaker: {
+      state: "CLOSED" as const,
+      failureCount: 0,
+      successCount: 0,
+      lastFailureTime: null,
+      totalTrips: 0,
+      recentTrips: [],
+      processLocal: true,
+    },
+    rateLimit: {
+      activeIdentifiers: 0,
+      totalAllowed: 0,
+      totalBlocked: 0,
+      processLocal: true,
+    },
+    config: {
+      rateLimitWindowMs: 60_000,
+      rateLimitMaxRequests: 10,
+      circuitBreakerFailureThreshold: 5,
+      circuitBreakerSuccessThreshold: 2,
+      circuitBreakerRecoveryMs: 30_000,
+      staleCsvMaxAgeMs: 86_400_000,
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      sorobanContractConfigured: false,
+    },
+  };
+}
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -126,11 +191,15 @@ test.describe("Maintainer dashboard — access control", () => {
     await expect(page).not.toHaveURL(/\/dashboard/);
   });
 
-  test("non-maintainer contributors cannot access /dashboard", async ({ page }) => {
+  test("non-maintainer contributors cannot access /dashboard", async ({
+    context,
+    page,
+  }) => {
+    await signInWithSessionCookie(context, { isMaintainer: false });
     await mockContributorSession(page);
     await page.goto("/dashboard");
     // Middleware redirects non-maintainers to /register?error=maintainer
-    await expect(page).toHaveURL(/register/);
+    await expect(page).toHaveURL(/\/register\?error=maintainer/);
   });
 
   test("maintainer can load the dashboard page", async ({ page }) => {
@@ -165,6 +234,109 @@ test.describe("Maintainer dashboard — access control", () => {
 
     const violations = filterBaselineViolations(results.violations);
     expect(violations, JSON.stringify(violations, null, 2)).toEqual([]);
+  });
+});
+
+// Issue #956 — metrics page loading, empty/populated data, authorization and a11y.
+test.describe("Maintainer dashboard — metrics", () => {
+  async function setupMetrics(
+    page: Parameters<typeof interceptApi>[0],
+    data: ReturnType<typeof metricsFixture>
+  ) {
+    await mockMaintainerSession(page);
+    await interceptApi(page, "**/api/metrics", data);
+    await interceptApi(
+      page,
+      "**/api/contributors/queue/health",
+      queueHealthFixture
+    );
+  }
+
+  test("shows the loading skeleton before metrics arrive", async ({
+    context,
+    page,
+  }) => {
+    await signInWithSessionCookie(context, { isMaintainer: true });
+    await mockMaintainerSession(page);
+    await interceptApi(
+      page,
+      "**/api/contributors/queue/health",
+      queueHealthFixture
+    );
+    await page.route("**/api/metrics", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(metricsFixture()),
+      });
+    });
+
+    await page.goto("/dashboard/metrics");
+    await expect(page.getByText(/loading metrics/i)).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: /admin metrics/i })
+    ).toBeVisible();
+  });
+
+  test("shows the empty state when metrics have no recorded data", async ({
+    context,
+    page,
+  }) => {
+    await signInWithSessionCookie(context, { isMaintainer: true });
+    await setupMetrics(
+      page,
+      metricsFixture({
+        total: 0,
+        ready: 0,
+        auditActions: {},
+        latency: { averageMs: 0, p50Ms: 0, p95Ms: 0, sampleCount: 0 },
+      })
+    );
+
+    await page.goto("/dashboard/metrics");
+
+    await expect(page.getByText("No audit events recorded yet.")).toBeVisible();
+    await expect(page.getByTestId("horizon-latency-empty")).toBeVisible();
+    await expect(page.getByText("0 registered contributors")).toBeVisible();
+  });
+
+  test("renders populated readiness and latency metrics with no serious axe violations", async ({
+    context,
+    page,
+  }) => {
+    await signInWithSessionCookie(context, { isMaintainer: true });
+    await setupMetrics(page, metricsFixture());
+
+    await page.goto("/dashboard/metrics");
+
+    await expect(
+      page.getByRole("heading", { name: /admin metrics/i })
+    ).toBeVisible();
+    await expect(page.getByTestId("metrics-page")).toBeVisible();
+    await expect(page.getByTestId("horizon-latency-metrics")).toBeVisible();
+    await expect(page.getByText("142ms")).toBeVisible();
+    await expect(page.getByText("45", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("metrics-audit-table")).toContainText(
+      "recheck.single"
+    );
+
+    await expectNoSeriousAxeViolations(page, "dashboard metrics");
+  });
+
+  test("redirects a signed-in contributor away from metrics", async ({
+    context,
+    page,
+  }) => {
+    await signInWithSessionCookie(context, {
+      id: "contributor-1",
+      isMaintainer: false,
+    });
+    await mockContributorSession(page);
+
+    await page.goto("/dashboard/metrics");
+
+    await expect(page).toHaveURL(/\/register\?error=maintainer/);
   });
 });
 

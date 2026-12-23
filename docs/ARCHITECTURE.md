@@ -128,6 +128,12 @@ Maintainer check flow (two-tier: org, then optionally team):
 
 Non-maintainers hitting `/dashboard` are redirected to `/register?error=maintainer`.
 
+The dashboard route group remains dynamically rendered, while `src/middleware.ts`
+owns the authentication and maintainer redirect gate. The root document starts
+with `lang="en"` and the client `I18nProvider` keeps that attribute synchronized
+with the active supported locale (`en`, `es`, or `pt`). The root shell also
+places a skip-to-main link before the application providers.
+
 ### Multi-org support and the org-switcher
 
 When `ALLOWED_MAINTAINER_ORGS` lists more than one org (comma-separated), the
