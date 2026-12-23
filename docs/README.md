@@ -63,3 +63,10 @@ npx vitest run src/lib/__tests__/docs.paths.test.ts
 ```
 
 When you add or rename a doc or source file, update the references in this directory so the checker stays green.
+
+## Public profile privacy
+
+`/profile/[username]` only exposes public profile pages for contributors who opted in.
+`generateMetadata` returns generic `noindex` metadata for invalid, unknown, or
+private profiles and never includes wallet addresses or readiness details in
+Open Graph/Twitter tags.
