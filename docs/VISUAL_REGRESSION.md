@@ -81,6 +81,16 @@ visual changes by eye, in every state, without a database or Horizon.
 | Navigation | `OrgSwitcher` | Multi-org closed / open, switching, switch forbidden / network error, keyboard-only. Single-org, contributor and signed-out render nothing |
 | Navigation | `SessionPanel` | Contributor, maintainer, loading, session expired, network error, keyboard-only. Never rendered signed out |
 
+| Status | `SlaCountdown` | On-track, near-breach, breached, ready, never-checked (fixed clock for stable baselines) |
+| Status | `StaleDataBanner` | Fresh (hidden), stale warning, stale critical (never-verified), recheck action, recheck running |
+| Status | `MaintenanceBanner` | Scheduled maintenance, active maintenance, disabled (hidden) |
+| Status | `ErrorFallback` | With request ID, digest fallback, no reference ID (retry action) |
+
+| Forms | `DisputePanel` | Empty, validation error (role=alert summary), submitting, success with open dispute actions |
+| Forms | `ProfilePrivacyPanel` | Private (empty), validation/save error (role=alert), submitting, public success |
+| Forms | `ApiKeyPanel` | Empty, validation error (role=alert), submitting, success with one-time secret banner, load error |
+| Forms | `OutreachTemplateGenerator` | Empty, generated success, locale switch clears stale preview |
+
 ```bash
 npm run storybook                                      # browse on :6006
 npm run build-storybook                                # static build

@@ -172,4 +172,125 @@ test.describe("Status page smoke", () => {
     expect(response.ok(), "/api/health: non-OK status").toBeTruthy();
     assertSecurityHeaders(response.headers(), "/api/health");
   });
+
+  test("shows degraded Horizon state and allows retry via Check now", async ({
+    page,
+  }) => {
+    // Mirrors a rate-limited Horizon probe (see tests/mocks horizon fixtures):
+    // overall becomes degraded while other services remain operational.
+    const degradedHorizon = {
+      ...refreshedHealth,
+      status: "degraded",
+      timestamp: "2026-01-01T12:05:00.000Z",
+      checks: {
+        ...refreshedHealth.checks,
+        horizon: { status: "degraded", latencyMs: 2500 },
+      },
+    } as const;
+
+    await interceptApi(page, "**/api/health", degradedHorizon);
+    await page.goto("/status");
+
+    const main = page.getByRole("main");
+    await main.getByRole("button", { name: "Check service status now" }).click();
+
+    await expect(main.getByText("Partial degradation")).toBeVisible();
+    // Horizon row shows degraded badge/icon; overall banner uses amber warning icon.
+    const horizonRow = main.locator("div", { hasText: "Horizon (Stellar)" }).filter({ hasText: "Used for trustline and balance checks" }).first();
+    await expect(horizonRow.getByText("Degraded")).toBeVisible();
+    await expect(horizonRow.locator("svg.text-amber-500")).toBeVisible();
+    await expect(main.locator("div").filter({ hasText: "Partial degradation" }).locator("svg.text-amber-500").first()).toBeVisible();
+
+    // Retry behavior: control is enabled and can fetch again.
+    const checkNow = main.getByRole("button", { name: "Check service status now" });
+    await expect(checkNow).toBeEnabled();
+    await checkNow.click();
+    await expect(main.getByRole("status")).toContainText(/Status updated at/);
+  });
+
+  test("shows Soroban RPC outage state and surfaces retry control", async ({
+    page,
+  }) => {
+    // Soroban-down case: RPC probe fails while Horizon stays healthy.
+    const sorobanDown = {
+      ...refreshedHealth,
+      status: "error",
+      timestamp: "2026-01-01T12:06:00.000Z",
+      checks: {
+        ...refreshedHealth.checks,
+        sorobanRpc: { status: "error", latencyMs: 12000 },
+      },
+    } as const;
+
+    await interceptApi(page, "**/api/health", sorobanDown);
+    await page.goto("/status");
+
+    const main = page.getByRole("main");
+    await main.getByRole("button", { name: "Check service status now" }).click();
+
+    await expect(main.getByText("Service disruption")).toBeVisible();
+    const sorobanRow = main.locator("div", { hasText: "Soroban RPC" }).filter({ hasText: "Used for on-chain contract events" }).first();
+    await expect(sorobanRow.getByText("Outage")).toBeVisible();
+    await expect(sorobanRow.locator("svg.text-destructive")).toBeVisible();
+    await expect(main.locator("div").filter({ hasText: "Service disruption" }).locator("svg.text-destructive").first()).toBeVisible();
+
+    // Retry remains available after an outage snapshot.
+    await expect(
+      main.getByRole("button", { name: "Check service status now" })
+    ).toBeEnabled();
+  });
+
+  test("handles a slow health refresh and recovers on retry", async ({
+    page,
+  }) => {
+    // Slow-response case: first refresh is delayed, second succeeds.
+    let calls = 0;
+    const slowThenHealthy = async (route: import("@playwright/test").Route) => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            ...refreshedHealth,
+            status: "degraded",
+            timestamp: "2026-01-01T12:07:00.000Z",
+            checks: {
+              ...refreshedHealth.checks,
+              horizon: { status: "degraded", latencyMs: 3000 },
+            },
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...refreshedHealth,
+          timestamp: "2026-01-01T12:07:30.000Z",
+        }),
+      });
+    };
+
+    await page.route("**/api/health", slowThenHealthy);
+    await page.goto("/status");
+
+    const main = page.getByRole("main");
+    const checkNow = main.getByRole("button", { name: "Check service status now" });
+    await checkNow.click();
+
+    // While delayed, the control shows checking state and is disabled.
+    await expect(main.getByRole("button", { name: "Check service status now" })).toBeDisabled();
+    await expect(main.getByRole("button", { name: "Check service status now" })).toContainText("Checking…");
+
+    await expect(main.getByText("Partial degradation")).toBeVisible();
+    await expect(checkNow).toBeEnabled();
+
+    // Retry after slow/degraded response returns to healthy.
+    await checkNow.click();
+    await expect(main.getByText("All systems operational")).toBeVisible();
+    await expect(main.getByRole("status")).toContainText(/Status updated at/);
+  });
 });
