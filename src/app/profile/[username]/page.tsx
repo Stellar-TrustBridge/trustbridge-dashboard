@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 
 import { prisma } from "@/lib/prisma";
 import { computeReadiness } from "@/lib/readiness";
+import { canonicalizeGithubUsername } from "@/lib/github-username";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { TrustlineStatusBadge } from "@/components/TrustlineStatusBadge";
 
@@ -13,18 +14,59 @@ interface Props {
   params: { username: string };
 }
 
+const PRIVATE_PROFILE_METADATA: Metadata = {
+  title: "Profile — TrustBridge",
+  description: "TrustBridge contributor profile.",
+  robots: {
+    index: false,
+    follow: false,
+  },
+};
+
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const username = canonicalizeGithubUsername(params.username);
+  if (!username) {
+    return PRIVATE_PROFILE_METADATA;
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { githubUsername: username },
+    select: {
+      githubUsername: true,
+      registration: {
+        select: {
+          profilePublic: true,
+          deletedAt: true,
+        },
+      },
+    },
+  });
+
+  const reg = user?.registration;
+  if (!user || !reg || reg.deletedAt || !reg.profilePublic) {
+    return PRIVATE_PROFILE_METADATA;
+  }
+
   return {
-    title: `${params.username} — TrustBridge`,
-    description: `TrustBridge readiness profile for @${params.username}`,
+    title: `@${user.githubUsername} — TrustBridge`,
+    description: `Public TrustBridge readiness profile for @${user.githubUsername}.`,
+    openGraph: {
+      title: `@${user.githubUsername} — TrustBridge`,
+      description: `Public TrustBridge readiness profile for @${user.githubUsername}.`,
+    },
+    twitter: {
+      card: "summary",
+      title: `@${user.githubUsername} — TrustBridge`,
+      description: `Public TrustBridge readiness profile for @${user.githubUsername}.`,
+    },
   };
 }
 
 export default async function PublicProfilePage({ params }: Props) {
-  const { username } = params;
+  const username = canonicalizeGithubUsername(params.username);
 
   // Validate username format before DB query
-  if (!/^[a-zA-Z0-9_-]{1,39}$/.test(username)) {
+  if (!username) {
     notFound();
   }
 

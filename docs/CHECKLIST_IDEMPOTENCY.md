@@ -47,3 +47,11 @@ read at module load, so restart the process after changing it.
   bypasses authentication.
 - A given key replays the first response even if the body differs on retry —
   generate a new key for a genuinely new update.
+
+## Malformed persisted state
+
+`parseChecklistState` (`src/types/index.ts`) is the safe reader for the
+`checklistCompleted` JSON column. It returns `{}` for `null`, arrays, and
+non-object values, and keeps only known checklist keys with boolean values.
+Unknown keys, legacy shapes, and non-boolean values are dropped so a corrupt
+persisted row cannot break the registration page.

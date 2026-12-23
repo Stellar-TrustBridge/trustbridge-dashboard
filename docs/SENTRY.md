@@ -365,3 +365,19 @@ Use Sentry [environments](https://docs.sentry.io/product/sentry-basics/environme
 (`NEXT_PUBLIC_APP_ENV=staging`) and
 [sampling](https://docs.sentry.io/platforms/javascript/configuration/sampling/)
 to control event volume.
+
+---
+
+## Error boundaries
+
+Route and global error boundaries (`src/app/dashboard/error.tsx`,
+`src/app/register/error.tsx`, `src/app/global-error.tsx`) report failures with
+`captureException` and render a safe, user-facing fallback.
+
+- The UI shows a **Reference ID** (`error.digest` when available) so operators
+  can correlate a report with server logs/Sentry.
+- Raw `error.message` and stack traces are **never rendered** to users; the
+  fallback shows a mapped, user-friendly message from `classifyError`.
+- The "Try again" action calls the boundary `reset` callback.
+- Boundaries expose an accessible heading and a focus target for keyboard/screen
+  reader users.

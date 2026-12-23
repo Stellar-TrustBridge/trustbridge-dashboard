@@ -89,3 +89,11 @@ the same canonical address as its uppercase form. M-addresses (muxed accounts),
 C-addresses (contract IDs), checksum-invalid values, and strings containing
 zero-width characters are rejected. The server and client G-address helpers
 share the trim-and-uppercase normalization policy.
+
+## Status page
+
+The public `/status` page shows dashboard, database, Horizon, Soroban RPC, and
+data-freshness checks. Status is conveyed with text labels (Operational,
+Degraded, Outage) in addition to icons/color, and timestamps are rendered in the
+viewer’s locale. If health cannot be fetched, the page shows an unavailable
+message instead of stale check rows.
