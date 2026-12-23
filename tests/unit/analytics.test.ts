@@ -401,3 +401,23 @@ describe("analytics — identifyServerUser (issue #516)", () => {
     fetchSpy.mockRestore();
   });
 });
+
+describe("analytics — registration metrics rendering", () => {
+  afterEach(() => {
+    analyticsNS.resetRegistrationMetrics();
+  });
+
+  it("renders zero, one and two metrics", () => {
+    expect(analyticsNS.renderRegistrationMetrics()).toBe("");
+
+    analyticsNS.incrementRegistrationMetric("registration_total", { status: "ok" });
+    expect(analyticsNS.renderRegistrationMetrics()).toBe(
+      'registration_total{status="ok"} 1\n'
+    );
+
+    analyticsNS.incrementRegistrationMetric("registration_total", { status: "error" }, 2);
+    expect(analyticsNS.renderRegistrationMetrics()).toBe(
+      'registration_total{status="ok"} 1\nregistration_total{status="error"} 2\n'
+    );
+  });
+});
