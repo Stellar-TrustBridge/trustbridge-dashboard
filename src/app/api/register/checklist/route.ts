@@ -10,6 +10,7 @@ import {
 import { assertSameOrigin } from "@/lib/csrf";
 import { prisma } from "@/lib/prisma";
 import {
+  ONBOARDING_CHECKLIST_KEYS,
   type OnboardingChecklistKey,
   type OnboardingChecklistState,
   parseChecklistState,
@@ -24,10 +25,7 @@ export const dynamic = "force-dynamic";
  * PATCH payloads before persisting, keeping client and API state aligned.
  */
 const KNOWN_CHECKLIST_KEYS: Array<OnboardingChecklistKey> = [
-  "stellarAccountCreated",
-  "usdcTrustlineAdded",
-  "addressRegistered",
-  "readinessConfirmed",
+  ...ONBOARDING_CHECKLIST_KEYS,
 ];
 
 /** Idempotency support for double-clicks/retries of the checklist PATCH. */
