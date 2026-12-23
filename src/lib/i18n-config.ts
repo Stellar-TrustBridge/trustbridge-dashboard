@@ -35,5 +35,9 @@ export function isSupportedLocale(locale: string): locale is SupportedLocale {
 export function resolveLocale(raw: string | undefined | null): SupportedLocale {
   if (!raw) return DEFAULT_LOCALE;
   const lower = raw.trim().toLowerCase();
-  return isSupportedLocale(lower) ? lower : DEFAULT_LOCALE;
+  if (isSupportedLocale(lower)) return lower;
+  // Handle region/script tags like "pt-BR" or "pt_br" by trying the base tag.
+  const base = lower.split(/[-_]/)[0];
+  if (base && isSupportedLocale(base)) return base;
+  return DEFAULT_LOCALE;
 }
